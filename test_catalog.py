@@ -636,6 +636,52 @@ class Windows(Base):
             self.assertAlmostEqual(lines.lineAt(2).y() - lines.lineAt(1).y(), 1.75 * 18, delta=1.1)
         reader.close()
 
+    def test_finishing_a_book(self):
+        make_epub(self.lib / "a.epub", body="<p>slovo </p>" * 200)
+        window = self.window()
+        window.status.setCurrentIndex(window.status.findData("reading"))
+        self.assertEqual(window.empty.text(), "Teď nemáte nic rozečteného.")
+        window.clear_filters()
+        window.read(window.model.index(0, 0))
+        reader, book = next(iter(window.readers)), window.books[0]["id"]
+        status = lambda: next(b["status"] for b in window.catalog.books() if b["id"] == book)
+        self.assertEqual((reader.forward.text(), status()), ("Dočteno", "reading"))
+        reader.page.verticalScrollBar().setValue(500)
+        reader.forward.click()
+        self.assertEqual(status(), "read")
+        reader.reopen()  # a wrong click loses neither the status nor the place
+        reader.remember()
+        self.assertEqual((status(), len(window.catalog.places(book))), ("reading", 1))
+        reader.forward.click()
+        reader.stars[3].click()
+        reader.accept()
+        self.assertEqual((window.books[0]["status"], window.books[0]["rating"]), ("read", 4))
+        self.assertFalse(window.catalog.places(book))  # the next reading starts from the beginning
+
+    def test_lines_stay_readable_in_a_wide_window(self):
+        make_epub(self.lib / "a.epub", body="<p>" + "Loď se pomalu blížila k ostrovu. " * 60 + "</p>")
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.resize(1900, 800)
+        reader.show()
+
+        def check():
+            reader.page.document().size()  # finishes the layout
+            block = reader.page.document().begin()
+            self.assertEqual(reader.page.document().textWidth(), reader.page.viewport().width())
+            self.assertTrue(55 <= block.layout().lineAt(1).textLength() <= 78, block.layout().lineAt(1).textLength())
+        check()
+        for family, size in (("Literata", 18), ("Source Sans 3", 24)):
+            reader.change_text("reader_size", size)
+            reader.change_text("reader_font", family)
+            check()
+        for width in (1300, 1700):
+            reader.resize(width, 800)
+            app.QApplication.processEvents()
+            check()
+        left = reader.page.viewport().x()
+        self.assertLess(abs(reader.page.width() - reader.page.viewport().geometry().right() - left), 30)
+        reader.close()
+
     def test_nameless_font_gets_a_name(self):
         font = bytearray((pathlib.Path(app.__file__).parent / "fonts" / "Vollkorn-Regular.ttf").read_bytes())
         self.assertEqual(catalog.named_font(bytes(font), "X"), font)

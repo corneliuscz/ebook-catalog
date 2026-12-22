@@ -895,6 +895,9 @@ class Catalog:
             "select file_id, chapter, position from places join files on files.id = file_id where book_id = ? "
             "order by updated desc", (book_id,))}
 
+    def count_read(self):
+        return self.db.execute("select count(*) from books where status = 'read' and id in (select book_id from files)").fetchone()[0]
+
     # ── Editing ──
     def set_place(self, file_id, chapter, position, progress=None):
         with self.db:

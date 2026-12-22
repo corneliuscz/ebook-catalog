@@ -27,13 +27,15 @@ Více formátů téže knihy ve stejné složce se ukáže jako jedna kniha. Spo
 
 Vlevo je strom složek pod knihovnou. Složka s jedinou knihou se v něm neukáže, takže u uspořádání `Knihovna / kategorie / kniha` vidíte jen kategorie. Pokud automatika nesedí, zadejte v Nastavení, kolik úrovní složek jsou kategorie.
 
+Na konci knihy je místo „Další“ tlačítko „Dočteno“. Označí knihu jako přečtenou, nabídne hodnocení a příště ji otevře od začátku.
+
 ## Vzhled
 
 V Nastavení je světlý, tmavý nebo podle Windows. Vlastní téma je [styl Qt](https://doc.qt.io/qt-6/stylesheet-reference.html) uložený jako `%APPDATA%\BookCatalog\themes\název.qss`. Má-li v názvu `dark`, použijí i karty a čtečka tmavé barvy.
 
 Obálka se bere ze souboru `cover.jpg` nebo `cover.png` ve složce knihy, jinak přímo z knihy. Když je ve složce víc různých knih, soubor se nepoužije.
 
-Písmo ve čtečce zvětšíte tlačítky A− a A+, klávesami `Ctrl` `+` a `Ctrl` `−` nebo kolečkem myši s `Ctrl`. `Ctrl` `0` vrátí výchozí velikost. Vedle nich vyberete patkové nebo bezpatkové písmo, konkrétní písmo a řádkování. Volba „Písmo vydavatele“ použije písma, která si nese sama kniha. Přibalená písma Literata, Vollkorn a Source Sans 3 mají licenci OFL, viz složka `fonts`.
+Písmo ve čtečce zvětšíte tlačítky A− a A+, klávesami `Ctrl` `+` a `Ctrl` `−` nebo kolečkem myši s `Ctrl`. `Ctrl` `0` vrátí výchozí velikost. Text drží sloupec o pohodlné šířce, i když okno roztáhnete. Vedle nich vyberete patkové nebo bezpatkové písmo, konkrétní písmo a řádkování. Volba „Písmo vydavatele“ použije písma, která si nese sama kniha. Přibalená písma Literata, Vollkorn a Source Sans 3 mají licenci OFL, viz složka `fonts`.
 
 ## Čtení a úpravy
 
