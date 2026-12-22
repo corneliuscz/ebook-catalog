@@ -57,3 +57,14 @@ Vše je v `%APPDATA%\BookCatalog`: `books.db` (katalog), `books.bak.db` (záloha
 ```
 
 Závislosti jsou zamčené v `uv.lock` včetně kontrolních součtů. Instalují se jen hotové balíčky (wheel) starší než 14 dní. Aktualizace je vždy ruční: změnit verzi v `pyproject.toml`, spustit `uv lock`, `uv sync` a testy.
+
+## Licence
+
+Kód je pod licencí MIT, viz [LICENSE](LICENSE). Autorem původní aplikace je shanteshpatil.
+
+Písma pod licenci MIT nespadají, mají SIL Open Font License 1.1:
+
+- Literata, Vollkorn a Source Sans 3: texty licencí a zdroje jsou ve složce [fonts](fonts).
+- Mulish z původní aplikace: [OFL-Mulish.txt](src/renderer/fonts/OFL-Mulish.txt).
+
+Knihovny nejsou součástí repozitáře, stáhnou se při instalaci: PySide6 (LGPL 3.0) a pypdfium2 (BSD 3-Clause, Apache 2.0 a licence součástí PDFium).
