@@ -283,13 +283,13 @@ function buildCard(book) {
   card.dataset.id = book.id;
 
   const titleInitial = (book.title || '?')[0].toUpperCase();
-  const hascover = book.cover_data && book.cover_mime;
+  const hascover = book.cover_file;
   const bookStatus = book.status || 'unread';
 
   card.innerHTML = `
     <div class="book-cover-wrap">
       ${hascover
-        ? `<img class="book-cover" src="data:${book.cover_mime};base64,${book.cover_data}" alt="" loading="lazy">`
+        ? `<img class="book-cover" src="${escHtml(book.cover_file)}" alt="" loading="lazy">`
         : `<div class="book-cover-placeholder">${escHtml(titleInitial)}</div>`
       }
       <span class="format-badge ${book.format} card-format-badge">${(book.format || '').toUpperCase()}</span>
@@ -343,8 +343,8 @@ function renderList(books) {
           return `
           <tr data-id="${b.id}">
             <td>
-              ${b.cover_data && b.cover_mime
-                ? `<img class="cover-thumb" src="data:${b.cover_mime};base64,${b.cover_data}" alt="" loading="lazy">`
+              ${b.cover_file
+                ? `<img class="cover-thumb" src="${escHtml(b.cover_file)}" alt="" loading="lazy">`
                 : `<div class="cover-thumb" style="background:var(--accent-soft);display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--accent);font-size:16px">${escHtml((b.title||'?')[0].toUpperCase())}</div>`
               }
             </td>
@@ -386,11 +386,9 @@ function renderList(books) {
 }
 
 // ── Modal ─────────────────────────────────────────────────────────────
-let notesDebounceTimer = null;
-
 function openModal(book) {
   state.currentBook = book;
-  const hascover = book.cover_data && book.cover_mime;
+  const hascover = book.cover_file;
 
   els.modalTitle.textContent = book.title || 'Untitled';
   els.modalAuthor.textContent = book.author || 'Unknown Author';
@@ -422,7 +420,7 @@ function openModal(book) {
   els.modalSize.innerHTML = `<strong>Size:</strong> ${formatSize(book.file_size)}`;
 
   if (hascover) {
-    els.modalCover.src = `data:${book.cover_mime};base64,${book.cover_data}`;
+    els.modalCover.src = book.cover_file;
     els.modalCover.classList.remove('hidden');
     els.modalCoverPlaceholder.classList.add('hidden');
   } else {
@@ -432,7 +430,7 @@ function openModal(book) {
     els.modalCoverPlaceholder.classList.remove('hidden');
   }
 
-  els.modalDesc.innerHTML = book.description || '';
+  els.modalDesc.replaceChildren(safeHtml(book.description || ''));
 
   // Stars (interactive)
   renderStars(book.rating || 0);
@@ -444,29 +442,26 @@ function openModal(book) {
     btn.onclick = async () => {
       const newStatus = btn.dataset.status;
       await api.setStatus(book.id, newStatus);
-      state.currentBook.status = newStatus;
       const idx = state.books.findIndex(b => b.id === book.id);
       if (idx !== -1) state.books[idx].status = newStatus;
-      els.modalStatusSelector.querySelectorAll('.status-opt').forEach(b2 => {
-        b2.classList.toggle('active', b2.dataset.status === newStatus);
-      });
+      if (state.currentBook?.id === book.id) {
+        state.currentBook.status = newStatus;
+        els.modalStatusSelector.querySelectorAll('.status-opt').forEach(b2 => {
+          b2.classList.toggle('active', b2.dataset.status === newStatus);
+        });
+      }
       applyFilter(); // refresh card badge
     };
   });
 
-  // Notes — populate and wire autosave
+  // Notes — saved on every change; the main process already groups the writes to disk
   els.modalNotes.value = book.notes || '';
-  // Remove old listener by replacing element clone trick isn't needed — we use the timer
-  if (notesDebounceTimer) clearTimeout(notesDebounceTimer);
   els.modalNotes.oninput = () => {
-    if (notesDebounceTimer) clearTimeout(notesDebounceTimer);
-    notesDebounceTimer = setTimeout(async () => {
-      const val = els.modalNotes.value;
-      await api.setNotes(book.id, val);
-      state.currentBook.notes = val;
-      const idx = state.books.findIndex(b => b.id === book.id);
-      if (idx !== -1) state.books[idx].notes = val;
-    }, 500);
+    const val = els.modalNotes.value;
+    api.setNotes(book.id, val);
+    book.notes = val;
+    const saved = state.books.find(b => b.id === book.id);
+    if (saved) saved.notes = val;
   };
 
   // "Read in App" button — only for EPUB; all others open externally via this button
@@ -498,7 +493,7 @@ function openModal(book) {
 
   els.modalDelete.onclick = async () => {
     const name = book.title || book.file_name;
-    if (!confirm(`Permanently delete "${name}" from disk?\n\nThis cannot be undone.`)) return;
+    if (!confirm(`Move "${name}" to the Recycle Bin?`)) return;
     const result = await api.deleteFile(book.file_path);
     if (result && result.success) {
       const idx = state.books.findIndex(b => b.id === book.id);
@@ -540,11 +535,12 @@ function renderStars(currentRating) {
     });
     star.addEventListener('click', async () => {
       const val = parseInt(star.dataset.val);
-      await api.setRating(state.currentBook.id, val);
-      state.currentBook.rating = val;
-      const idx = state.books.findIndex(b => b.id === state.currentBook.id);
+      const book = state.currentBook;
+      await api.setRating(book.id, val);
+      book.rating = val;
+      const idx = state.books.findIndex(b => b.id === book.id);
       if (idx !== -1) state.books[idx].rating = val;
-      renderStars(val);
+      if (state.currentBook === book) renderStars(val);
       applyFilter();
     });
   });
@@ -833,11 +829,11 @@ function bindEvents() {
 
   // ── Inline metadata editing ────────────────────────────────────────
   function makeFieldEditable({ editBtn, displayEl, inputEl, field }) {
-    let editing = false;
+    let editing = null; // the book being edited; the window may show another one by the time it is saved
 
     function startEdit() {
       if (editing || !state.currentBook) return;
-      editing = true;
+      editing = state.currentBook;
       inputEl.value = state.currentBook[field] || '';
       displayEl.classList.add('hidden');
       inputEl.classList.remove('hidden');
@@ -847,19 +843,22 @@ function bindEvents() {
     }
 
     async function commitEdit() {
-      if (!editing || !state.currentBook) return;
-      editing = false;
+      if (!editing) return;
+      const book = editing;
+      editing = null;
       const newVal = inputEl.value.trim() || null;
       displayEl.classList.remove('hidden');
       inputEl.classList.add('hidden');
       editBtn.classList.remove('active');
 
-      if (newVal === (state.currentBook[field] || null)) return; // no change
+      if (newVal === (book[field] || null)) return; // no change
 
-      const updated = await api.setMetadata(state.currentBook.id, { [field]: newVal });
+      const updated = await api.setMetadata(book.id, { [field]: newVal });
       if (updated) {
-        state.currentBook = updated;
-        displayEl.textContent = newVal || (field === 'title' ? state.currentBook.file_name : '');
+        if (state.currentBook?.id === updated.id) {
+          state.currentBook = updated;
+          displayEl.textContent = newVal || (field === 'title' ? updated.file_name : '');
+        }
         // Refresh the grid card if visible
         const card = document.querySelector(`[data-id="${updated.id}"]`);
         if (card) {
@@ -877,7 +876,7 @@ function bindEvents() {
 
     function cancelEdit() {
       if (!editing) return;
-      editing = false;
+      editing = null;
       displayEl.classList.remove('hidden');
       inputEl.classList.add('hidden');
       editBtn.classList.remove('active');
@@ -969,6 +968,10 @@ function setupIPCListeners() {
     state.folder = 'all';
     state.format = 'all';
     await loadBooks();
+    if (scanStats.unavailable) {
+      showToast('The library folder is not available. Nothing was changed.', 'error');
+      return;
+    }
     showToast(`Scan complete: ${scanStats.added || 0} new / updated books`, 'success');
   });
 
@@ -1011,6 +1014,24 @@ async function reloadSorted() {
   const books = await api.getBooks({ sort: state.sort, dir: state.dir });
   state.books = books;
   applyFilter();
+}
+
+const SAFE_TAGS = new Set(['P', 'BR', 'DIV', 'SPAN', 'B', 'STRONG', 'I', 'EM', 'U', 'UL', 'OL', 'LI', 'BLOCKQUOTE',
+  'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+
+/** Text of a book with basic formatting only: no links, pictures, scripts or attributes. */
+function safeHtml(html) {
+  const copy = (from, to) => {
+    for (const node of from.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        to.append(node.data);
+      } else if (node.nodeType === Node.ELEMENT_NODE && !['SCRIPT', 'STYLE'].includes(node.tagName)) {
+        copy(node, SAFE_TAGS.has(node.tagName) ? to.appendChild(document.createElement(node.tagName)) : to);
+      }
+    }
+    return to;
+  };
+  return copy(new DOMParser().parseFromString(html, 'text/html').body, document.createDocumentFragment());
 }
 
 function escHtml(str) {

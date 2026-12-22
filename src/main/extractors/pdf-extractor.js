@@ -49,84 +49,66 @@ async function getMupdf() {
 // Skip cover extraction for PDFs larger than this (WASM heap limit)
 const PDF_MAX_SIZE_FOR_COVER = 50 * 1024 * 1024; // 50 MB
 
-async function renderPdfCover(filePath) {
-  try {
-    // Skip very large PDFs — loading them into WASM crashes the heap
-    const stat = fs.statSync(filePath);
-    if (stat.size > PDF_MAX_SIZE_FOR_COVER) return null;
-
-    const mupdf = await getMupdf();
-
-    const buf = fs.readFileSync(filePath);
-    const doc = mupdf.Document.openDocument(buf, 'application/pdf');
-
-    if (doc.countPages() === 0) { doc.destroy(); return null; }
-
-    const page = doc.loadPage(0);
-    const bounds = page.getBounds(); // [x0, y0, x1, y1]
-    const pageW = bounds[2] - bounds[0];
-    const pageH = bounds[3] - bounds[1];
-
-    // Scale so the cover is at most 300px wide or 420px tall
-    const scale = Math.min(300 / pageW, 420 / pageH, 1.5);
-    const matrix = mupdf.Matrix.scale(scale, scale);
-
-    const pixmap = page.toPixmap(matrix, mupdf.ColorSpace.DeviceRGB, false, true);
-    const jpegBuf = Buffer.from(pixmap.asJPEG(85, false));
-
-    doc.destroy();
-
-    if (jpegBuf.length === 0 || jpegBuf.length > 2 * 1024 * 1024) return null;
-
-    return { data: jpegBuf.toString('base64'), mime: 'image/jpeg' };
-  } catch (e) {
-    // Reset the mupdf module cache so next call gets a fresh WASM instance
-    _mupdf = null;
-    return null;
-  }
-}
-
-// Skip pdf-parse metadata extraction for PDFs larger than this
+// Skip PDFs larger than this entirely; the file name is used instead
 const PDF_MAX_SIZE_FOR_METADATA = 100 * 1024 * 1024; // 100 MB
 
+function renderPdfCover(mupdf, doc) {
+  if (doc.countPages() === 0) return null;
+
+  const page = doc.loadPage(0);
+  const bounds = page.getBounds(); // [x0, y0, x1, y1]
+  const pageW = bounds[2] - bounds[0];
+  const pageH = bounds[3] - bounds[1];
+
+  // Scale so the cover is at most 300px wide or 420px tall
+  const scale = Math.min(300 / pageW, 420 / pageH, 1.5);
+  const matrix = mupdf.Matrix.scale(scale, scale);
+
+  const pixmap = page.toPixmap(matrix, mupdf.ColorSpace.DeviceRGB, false, true);
+  const jpegBuf = Buffer.from(pixmap.asJPEG(85, false));
+
+  if (jpegBuf.length === 0 || jpegBuf.length > 2 * 1024 * 1024) return null;
+  return jpegBuf;
+}
+
 async function extractPdf(filePath) {
+  let doc = null;
   try {
-    let title = null, author = null, subject = null, creator = null, dateStr = null;
-
-    // Only run pdf-parse on reasonably sized files
     const fileSize = fs.statSync(filePath).size;
-    if (fileSize <= PDF_MAX_SIZE_FOR_METADATA) {
-      const pdfParse = require('pdf-parse');
-      const buffer = fs.readFileSync(filePath);
-      const parsed = await pdfParse(buffer, { max: 1 });
+    if (fileSize > PDF_MAX_SIZE_FOR_METADATA) return null;
 
-      const info = parsed.info || {};
-      title   = cleanTitle(info.Title);
-      author  = cleanStr(info.Author);
-      subject = cleanStr(info.Subject);
-      creator = cleanStr(info.Creator) || cleanStr(info.Producer);
-      dateStr = info.CreationDate || info.ModDate;
+    const mupdf = await getMupdf();
+    doc = mupdf.Document.openDocument(fs.readFileSync(filePath), 'application/pdf');
+    const info = (key) => doc.getMetaData(`info:${key}`);
+
+    const title = cleanTitle(info('Title'));
+    const author = cleanStr(info('Author'));
+
+    let cover = null;
+    if (fileSize <= PDF_MAX_SIZE_FOR_COVER) {
+      try { cover = renderPdfCover(mupdf, doc); } catch (e) { /* the metadata is still good */ }
     }
-
-    // Render first page as cover thumbnail via MuPDF
-    const cover = await renderPdfCover(filePath);
 
     return {
       title:          title || null,
       author:         author || null,
       author_sort:    author ? authorSort(author) : null,
-      description:    subject || null,
-      publisher:      creator || null,
-      year:           extractPdfYear(dateStr),
+      description:    cleanStr(info('Subject')),
+      publisher:      cleanStr(info('Creator')) || cleanStr(info('Producer')),
+      year:           extractPdfYear(info('CreationDate') || info('ModDate')),
       language:       null,
       series:         null,
       series_index:   null,
-      cover_data:     cover ? cover.data : null,
-      cover_mime:     cover ? cover.mime : null,
+      cover_data:     cover,
+      cover_mime:     cover ? 'image/jpeg' : null,
       metadata_found: (title || author) ? 1 : 0,
     };
   } catch (e) {
+    // Reset the mupdf module cache so next call gets a fresh WASM instance
+    _mupdf = null;
     return null;
+  } finally {
+    try { if (doc) doc.destroy(); } catch {}
   }
 }
 

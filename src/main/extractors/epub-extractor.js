@@ -4,7 +4,11 @@ const AdmZip = require('adm-zip');
 const xml2js = require('xml2js');
 const path = require('path');
 
-const parser = new xml2js.Parser({ explicitArray: false, ignoreAttrs: false });
+const parser = new xml2js.Parser({
+  explicitArray: false,
+  ignoreAttrs: false,
+  tagNameProcessors: [xml2js.processors.stripPrefix], // <opf:item>, <dc:title>
+});
 
 async function extractEpub(filePath) {
   try {
@@ -34,11 +38,11 @@ async function extractEpub(filePath) {
     const opfXml = opfEntry.getData().toString('utf8');
     const opf = await parser.parseStringPromise(opfXml);
 
-    const pkg = opf.package || opf['opf:package'];
+    const pkg = opf.package;
     if (!pkg) return null;
 
-    const metadata = pkg.metadata || pkg['opf:metadata'];
-    const manifest = pkg.manifest || pkg['opf:manifest'];
+    const metadata = pkg.metadata || {};
+    const manifest = pkg.manifest;
 
     // OPF directory — used to resolve relative hrefs
     // Use empty string (not '.') so path joining works cleanly
@@ -46,27 +50,17 @@ async function extractEpub(filePath) {
     const opfDir = (rawOpfDir === '.' || rawOpfDir === '') ? '' : rawOpfDir;
 
     // Extract basic dc metadata
-    const get = (key) => {
-      const variants = [key, `dc:${key.replace('dc:', '')}`, `opf:${key}`];
-      for (const v of variants) {
-        const val = metadata[v];
-        if (!val) continue;
-        if (typeof val === 'string') return val.trim();
-        if (val['_']) return val['_'].trim();
-        if (Array.isArray(val)) {
-          const first = val[0];
-          return typeof first === 'string' ? first.trim() : (first['_'] || '').trim();
-        }
-      }
-      return null;
-    };
+    const all = (key) => [].concat(metadata[key] || [])
+      .map(value => (typeof value === 'string' ? value : value['_'] || '').trim())
+      .filter(Boolean);
+    const get = (key) => all(key)[0] || null;
 
-    const title = get('dc:title') || get('title');
-    const rawAuthor = get('dc:creator') || get('creator');
-    const description = get('dc:description') || get('description');
-    const publisher = get('dc:publisher') || get('publisher');
-    const dateStr = get('dc:date') || get('date');
-    const language = get('dc:language') || get('language');
+    const title = get('title');
+    const authors = all('creator');
+    const description = get('description');
+    const publisher = get('publisher');
+    const dateStr = get('date');
+    const language = get('language');
 
     // Extract meta tags (Calibre series, EPUB3 collection)
     let series = null;
@@ -189,8 +183,8 @@ async function extractEpub(filePath) {
 
     return {
       title,
-      author: normalizeAuthor(rawAuthor),
-      author_sort: authorSort(rawAuthor),
+      author: authors.join(', ') || null,
+      author_sort: authorSort(authors[0]),
       description,
       publisher,
       year: extractYear(dateStr),
@@ -216,14 +210,7 @@ function resizeCover(buffer, mime) {
   return buffer;
 }
 
-function normalizeAuthor(raw) {
-  if (!raw) return null;
-  if (typeof raw === 'object' && raw['_']) return raw['_'].trim();
-  return String(raw).trim();
-}
-
-function authorSort(raw) {
-  const name = normalizeAuthor(raw);
+function authorSort(name) {
   if (!name) return null;
   // Convert "First Last" to "Last, First" for sorting
   const parts = name.split(/\s+/);

@@ -6,7 +6,7 @@ const { extractEpub } = require('./extractors/epub-extractor');
 const { extractPdf } = require('./extractors/pdf-extractor');
 const { extractMobi } = require('./extractors/mobi-extractor');
 const { extractDocx } = require('./extractors/docx-extractor');
-const { upsertBook, getBookByPath, purgeOutsideRoot, purgeExcludedFolders, purgeMissing } = require('./database');
+const { upsertBook, getBookByPath, refreshMissing } = require('./database');
 const { getLibraryPath, getExcludedFolders } = require('./settings');
 
 const SUPPORTED_EXT = new Set(['.epub', '.epub3', '.pdf', '.mobi', '.docx']);
@@ -37,7 +37,11 @@ async function scanAll(win) {
   const scanRoot = getScanRoot();
   if (!scanRoot) return { total: 0, added: 0, skipped: 0 };
 
+  if (!fs.existsSync(scanRoot)) return { total: 0, added: 0, skipped: 0, unavailable: true };
+
   const excluded = getEffectiveExclusions();
+  // First, so that a renamed file finds its hidden entry below
+  const removed = refreshMissing(scanRoot, excluded);
   const allFiles = collectFiles(scanRoot, excluded);
   const total = allFiles.length;
   let current = 0;
@@ -56,7 +60,7 @@ async function scanAll(win) {
 
       const ext = path.extname(filePath).toLowerCase();
       const isCoverFormat = ext === '.pdf' || ext === '.epub' || ext === '.epub3';
-      const needsCover = isCoverFormat && existing && !existing.cover_data;
+      const needsCover = isCoverFormat && existing && !existing.cover_file;
       if (existing && existing.modified_at >= Math.floor(stat.mtimeMs) && !needsCover) {
         skipped++;
         continue;
@@ -115,11 +119,6 @@ async function scanAll(win) {
       // Skip problematic files
     }
   }
-
-  // Remove stale entries
-  let removed = purgeOutsideRoot(scanRoot);
-  removed += purgeExcludedFolders(excluded);
-  removed += purgeMissing();
 
   return { total, added, skipped, removed };
 }
@@ -237,4 +236,4 @@ function authorSort(name) {
   return name;
 }
 
-module.exports = { scanAll, scanSingleFile, getScanRoot, SUPPORTED_EXT, normalizeExcluded };
+module.exports = { scanAll, scanSingleFile, getScanRoot, SUPPORTED_EXT, getEffectiveExclusions };

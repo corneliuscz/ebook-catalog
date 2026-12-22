@@ -1,12 +1,9 @@
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
-const { getScanRoot, SUPPORTED_EXT, normalizeExcluded } = require('./scanner');
-const { getExcludedFolders } = require('./settings');
-const { deleteBookByPath } = require('./database');
-
-// Built-in folders to always exclude
-const ALWAYS_EXCLUDED = new Set(['BookCatalog', '.claude']);
+const { getScanRoot, SUPPORTED_EXT, getEffectiveExclusions } = require('./scanner');
+const { hideBookByPath } = require('./database');
 
 let activeWatcher = null;
 
@@ -22,14 +19,13 @@ function startWatcher(db, win) {
     return { close: () => {} };
   }
 
-  // Build exclusion set from settings + always-excluded
-  const userExcluded = normalizeExcluded(getExcludedFolders());
-  const allExcluded = new Set([...ALWAYS_EXCLUDED, ...userExcluded]);
+  const allExcluded = getEffectiveExclusions();
 
   const watcher = chokidar.watch(scanRoot, {
     ignored: [
       (filePath) => {
-        const parts = filePath.replace(/\\/g, '/').split('/');
+        // Only below the library: the folders above it may have any name
+        const parts = path.relative(scanRoot, filePath).split(/[\\/]/);
         for (const part of parts) {
           if (allExcluded.has(part)) return true;
           if (part.startsWith('.') && part.length > 1) return true;
@@ -74,8 +70,9 @@ function startWatcher(db, win) {
 
   watcher.on('unlink', (filePath) => {
     const normalized = filePath.replace(/\\/g, '/');
+    if (!fs.existsSync(scanRoot)) return; // the disk is gone, not the book
     try {
-      const id = deleteBookByPath(normalized);
+      const id = hideBookByPath(normalized);
       if (id && win && !win.isDestroyed()) {
         win.webContents.send('watch:removed', id);
       }

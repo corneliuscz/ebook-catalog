@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { ipcMain, shell, dialog } = require('electron');
 const { scanAll, scanSingleFile } = require('./scanner');
-const { getAllBooks, searchBooks, getStats, setRating, setNotes, setStatus, setMetadata, getBookById, deleteBookByPath } = require('./database');
+const { getAllBooks, searchBooks, getStats, setRating, setNotes, setStatus, setMetadata, getBookById, getBookByPath, deleteBookByPath } = require('./database');
 const { toCSV, toJSON } = require('./exporter');
 const { getLibraryPath, setLibraryPath, getExcludedFolders, setExcludedFolders, setBackgroundImageUrl, setBackgroundColor, setCardTextColor, getAll: getSettings } = require('./settings');
 
@@ -20,7 +20,9 @@ function serializeBooks(books) {
 async function extractEpubContent(filePath) {
   try {
     const AdmZip = require('adm-zip');
-    const { parseStringPromise } = require('xml2js');
+    const { parseStringPromise, processors } = require('xml2js');
+    // Some books write <opf:package> instead of <package>
+    const tagNameProcessors = [processors.stripPrefix];
 
     const normalizedPath = filePath.replace(/\\/g, '/');
     const zip = new AdmZip(normalizedPath);
@@ -28,14 +30,14 @@ async function extractEpubContent(filePath) {
     const containerEntry = zip.getEntry('META-INF/container.xml');
     if (!containerEntry) throw new Error('No container.xml');
     const containerXml = containerEntry.getData().toString('utf8');
-    const containerObj = await parseStringPromise(containerXml, { explicitArray: false });
+    const containerObj = await parseStringPromise(containerXml, { explicitArray: false, tagNameProcessors });
     const opfPath = containerObj?.container?.rootfiles?.rootfile?.['$']?.['full-path'];
     if (!opfPath) throw new Error('No OPF path');
 
     const opfEntry = zip.getEntry(opfPath);
     if (!opfEntry) throw new Error('No OPF file');
     const opfXml = opfEntry.getData().toString('utf8');
-    const opfObj = await parseStringPromise(opfXml, { explicitArray: true });
+    const opfObj = await parseStringPromise(opfXml, { explicitArray: true, tagNameProcessors });
 
     const opfDir = opfPath.includes('/') ? opfPath.substring(0, opfPath.lastIndexOf('/') + 1) : '';
     const pkg = opfObj?.package;
@@ -58,7 +60,8 @@ async function extractEpubContent(filePath) {
       if (!item) continue;
 
       const itemPath = opfDir + item.href;
-      const decodedPath = decodeURIComponent(itemPath);
+      let decodedPath = itemPath;
+      try { decodedPath = decodeURIComponent(itemPath); } catch { /* a plain % in the file name */ }
       const entry = zip.getEntry(decodedPath) || zip.getEntry(itemPath);
       if (!entry) continue;
 
@@ -84,7 +87,7 @@ async function extractEpubContent(filePath) {
       chapters.push(bodyMatch ? bodyMatch[1] : html);
     }
 
-    const fontsDir = path.join(__dirname, '../../renderer/fonts');
+    const fontsDir = path.join(__dirname, '../renderer/fonts');
     function loadFont(weight) {
       try {
         const buf = fs.readFileSync(path.join(fontsDir, `mulish-latin-${weight}-normal.woff2`));
@@ -107,6 +110,7 @@ async function extractEpubContent(filePath) {
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
   ${fontFaces}
@@ -185,6 +189,7 @@ function registerHandlers(db, getWin, onLibraryPathChanged) {
 
   ipcMain.handle('settings:set-excluded-folders', (event, folders) => {
     setExcludedFolders(folders);
+    if (onLibraryPathChanged) onLibraryPathChanged();
     return getSettings();
   });
 
@@ -224,12 +229,14 @@ function registerHandlers(db, getWin, onLibraryPathChanged) {
     return getStats();
   });
 
+  // The page may only touch files that are in the catalog
   ipcMain.handle('books:open-file', async (event, filePath) => {
+    if (!getBookByPath(filePath)) return 'Not in the catalog';
     return shell.openPath(filePath);
   });
 
   ipcMain.handle('books:show-in-folder', (event, filePath) => {
-    shell.showItemInFolder(filePath);
+    if (getBookByPath(filePath)) shell.showItemInFolder(path.normalize(filePath));
   });
 
   ipcMain.handle('books:set-rating', (event, { id, rating }) => {
@@ -249,13 +256,15 @@ function registerHandlers(db, getWin, onLibraryPathChanged) {
   });
 
   ipcMain.handle('books:rescan-file', async (event, filePath) => {
+    if (!getBookByPath(filePath)) return null;
     const book = await scanSingleFile(filePath);
     return serializeBook(book);
   });
 
   ipcMain.handle('books:delete-file', async (event, filePath) => {
     try {
-      await fs.promises.unlink(filePath);
+      if (!getBookByPath(filePath)) throw new Error('Not in the catalog');
+      await shell.trashItem(path.normalize(filePath));
       deleteBookByPath(filePath);
       return { success: true };
     } catch (e) {
@@ -264,6 +273,7 @@ function registerHandlers(db, getWin, onLibraryPathChanged) {
   });
 
   ipcMain.handle('books:get-epub-content', async (event, filePath) => {
+    if (!getBookByPath(filePath)) return { success: false, error: 'Not in the catalog' };
     return extractEpubContent(filePath);
   });
 

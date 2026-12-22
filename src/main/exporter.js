@@ -26,14 +26,15 @@ function toCSV(destPath) {
 
 function toJSON(destPath) {
   const books = getAllBooks();
-  const exportable = books.map(({ cover_data, cover_mime, ...rest }) => rest);
+  const exportable = books.map(({ cover_file, missing, ...rest }) => rest);
   fs.writeFileSync(destPath, JSON.stringify(exportable, null, 2), 'utf8');
 }
 
 function csvEscape(val) {
   if (val == null) return '';
-  const str = String(val);
-  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+  // Excel would run a title starting with = as a formula
+  const str = String(val).replace(/^(?=[=+\-@\t\r])/, "'");
+  if (/[,"\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;

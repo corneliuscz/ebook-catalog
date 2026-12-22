@@ -12,6 +12,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const { pathToFileURL } = require('url');
 const { app } = require('electron');
 
 let dbPath;
@@ -20,21 +22,39 @@ let indexByPath = new Map();
 let nextId = 1;
 let saveTimer = null;
 
+const COVER_EXT = { 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg' };
+
 function initDatabase() {
   dbPath = path.join(app.getPath('userData'), 'catalog.json');
+  const backup = path.join(app.getPath('userData'), 'catalog.bak.json');
+  data = { books: [] };
 
   if (fs.existsSync(dbPath)) {
     try {
-      const raw = fs.readFileSync(dbPath, 'utf8');
-      data = JSON.parse(raw);
-      if (!Array.isArray(data.books)) data.books = [];
+      data = readCatalog(dbPath);
+      try { fs.copyFileSync(dbPath, backup); } catch (e) { console.error('Backup error:', e); }
     } catch (e) {
-      data = { books: [] };
+      // Keep the damaged file aside and go back to the copy from the last good start
+      console.error('Catalog is damaged:', e);
+      try { fs.copyFileSync(dbPath, dbPath.replace(/json$/, `damaged-${Date.now()}.json`)); } catch {}
+      try { data = readCatalog(backup); } catch {}
     }
+  }
+
+  // Older catalogs kept the pictures inside the JSON file
+  if (data.books.some(b => b.cover_data)) {
+    data.books = data.books.map(storeCover);
+    scheduleSave();
   }
 
   rebuildIndex();
   return true;
+}
+
+function readCatalog(file) {
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!Array.isArray(parsed.books)) throw new Error('No list of books');
+  return parsed;
 }
 
 function rebuildIndex() {
@@ -62,21 +82,40 @@ function saveNow() {
   }
 }
 
-function normalizeBook(book) {
-  // Convert Buffer cover_data to base64 string for JSON serialization
-  if (book.cover_data && Buffer.isBuffer(book.cover_data)) {
-    return { ...book, cover_data: book.cover_data.toString('base64') };
+/**
+ * Move the cover into its own file. Inside the JSON a large library would
+ * outgrow the longest string JavaScript can hold and stop saving.
+ */
+function storeCover(book) {
+  const { cover_data, cover_mime, ...rest } = book;
+  if (!cover_data) return rest;
+  try {
+    // Buffer, base64 string, or the {"type":"Buffer","data":[...]} form from JSON.parse
+    const bytes = typeof cover_data === 'string' ? Buffer.from(cover_data, 'base64') : Buffer.from(cover_data);
+    const dir = path.join(app.getPath('userData'), 'cover-images');
+    const name = crypto.createHash('sha1').update(bytes).digest('hex');
+    const file = path.join(dir, `${name}.${COVER_EXT[cover_mime] || 'jpg'}`);
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, bytes);
+    }
+    return { ...rest, cover_file: pathToFileURL(file).href };
+  } catch (e) {
+    console.error('Cover save error:', e);
+    return rest;
   }
-  // Handle the {"type":"Buffer","data":[...]} form JSON.parse may produce
-  if (book.cover_data && typeof book.cover_data === 'object' && book.cover_data.type === 'Buffer') {
-    return { ...book, cover_data: Buffer.from(book.cover_data.data).toString('base64') };
-  }
-  return book;
+}
+
+/** A file that was moved or renamed: one hidden book with the same size, time and format. */
+function findMoved(book) {
+  const same = data.books.filter(b => b.missing && b.format === book.format &&
+    b.file_size === book.file_size && b.modified_at === book.modified_at);
+  return same.length === 1 ? data.books.indexOf(same[0]) : undefined;
 }
 
 function upsertBook(book) {
-  const normalized = normalizeBook(book);
-  const existing = indexByPath.get(normalized.file_path);
+  const normalized = storeCover(book);
+  const existing = indexByPath.get(normalized.file_path) ?? findMoved(normalized);
 
   if (existing !== undefined) {
     const old = data.books[existing];
@@ -87,8 +126,7 @@ function upsertBook(book) {
       notes:      old.notes  || null,
       status:     old.status || 'unread',
       // Preserve existing cover if the new scan didn't produce one
-      cover_data: normalized.cover_data || old.cover_data || null,
-      cover_mime: normalized.cover_data ? normalized.cover_mime : (old.cover_mime || null),
+      cover_file: normalized.cover_file || old.cover_file || null,
       // Preserve manually-edited fields (locked by setMetadata)
       title:      old.title_locked ? old.title : (normalized.title || old.title || null),
       author:     old.author_locked ? old.author : (normalized.author || old.author || null),
@@ -96,6 +134,7 @@ function upsertBook(book) {
       title_locked:  old.title_locked  || false,
       author_locked: old.author_locked || false,
     };
+    if (old.file_path !== normalized.file_path) rebuildIndex();
     scheduleSave();
     return data.books[existing];
   } else {
@@ -112,7 +151,7 @@ function getBookByPath(filePath) {
   const idx = indexByPath.get(filePath);
   if (idx === undefined) return null;
   const b = data.books[idx];
-  return { id: b.id, modified_at: b.modified_at, cover_data: b.cover_data || null };
+  return { id: b.id, modified_at: b.modified_at, cover_file: b.cover_file || null };
 }
 
 function deleteBookByPath(filePath) {
@@ -126,70 +165,46 @@ function deleteBookByPath(filePath) {
   return id;
 }
 
-/**
- * Remove books whose file_path does not start with the given root.
- * This cleans up stale entries left over from a previous library path.
- * Returns the number of entries removed.
- */
-function purgeOutsideRoot(scanRoot) {
-  if (!scanRoot) return 0;
-  const normalRoot = scanRoot.replace(/\\/g, '/').replace(/\/+$/, '') + '/';
-  const before = data.books.length;
-  data.books = data.books.filter(b => {
-    const p = (b.file_path || '').replace(/\\/g, '/');
-    return p.startsWith(normalRoot);
-  });
-  const removed = before - data.books.length;
-  if (removed > 0) {
-    rebuildIndex();
-    scheduleSave();
-  }
-  return removed;
+/** The file is gone: hide the book, but keep its notes, rating and status for when it returns. */
+function hideBookByPath(filePath) {
+  const book = data.books[indexByPath.get(filePath)];
+  if (!book || book.missing) return null;
+  book.missing = true;
+  scheduleSave();
+  return book.id;
+}
+
+/** Is the file outside the library, or in an excluded folder below it? */
+function isExcluded(filePath, root, excluded) {
+  const relative = path.relative(root, filePath);
+  const parts = relative.split(/[\\/]/);
+  return path.isAbsolute(relative) || parts[0] === '..' || parts.some(part => excluded.has(part));
 }
 
 /**
- * Remove books whose file_path passes through any of the given folder names.
- * This cleans up entries from folders the user has excluded.
- * Returns the number of entries removed.
+ * Hide books that are not in the library now and show those that came back.
+ * Changes nothing when the library itself is unavailable, such as an unplugged disk.
+ * Returns the number of newly hidden books.
  */
-function purgeExcludedFolders(excludedNames) {
-  if (!excludedNames || excludedNames.size === 0) return 0;
-  const before = data.books.length;
-  data.books = data.books.filter(b => {
-    const parts = (b.file_path || '').replace(/\\/g, '/').split('/');
-    for (const part of parts) {
-      if (excludedNames.has(part)) return false;
-    }
-    return true;
+function refreshMissing(root, excluded) {
+  if (!root || !fs.existsSync(root)) return 0;
+  const missing = data.books.map(b => isExcluded(b.file_path, root, excluded) || !fs.existsSync(b.file_path));
+  if (!fs.existsSync(root)) return 0; // lost while looking
+  let hidden = 0;
+  let changed = false;
+  data.books.forEach((b, i) => {
+    if (!!b.missing === missing[i]) return;
+    changed = true;
+    if (missing[i]) hidden++;
+    b.missing = missing[i];
   });
-  const removed = before - data.books.length;
-  if (removed > 0) {
-    rebuildIndex();
-    scheduleSave();
-  }
-  return removed;
-}
-
-/**
- * Remove books whose file no longer exists on disk.
- * Returns the number of entries removed.
- */
-function purgeMissing() {
-  const before = data.books.length;
-  data.books = data.books.filter(b => {
-    try { return fs.existsSync(b.file_path); } catch { return false; }
-  });
-  const removed = before - data.books.length;
-  if (removed > 0) {
-    rebuildIndex();
-    scheduleSave();
-  }
-  return removed;
+  if (changed) scheduleSave();
+  return hidden;
 }
 
 function getAllBooks(opts = {}) {
   const { folder, format, status, sort = 'title', dir = 'asc' } = opts;
-  let result = data.books;
+  let result = data.books.filter(b => !b.missing);
 
   if (folder && folder !== 'all') {
     result = result.filter(b => b.folder === folder);
@@ -217,21 +232,22 @@ function getAllBooks(opts = {}) {
 function searchBooks(query) {
   if (!query || !query.trim()) return getAllBooks();
   const q = query.toLowerCase().trim();
-  return data.books.filter(b =>
+  return data.books.filter(b => !b.missing && (
     (b.title  || '').toLowerCase().includes(q) ||
     (b.author || '').toLowerCase().includes(q) ||
     (b.series || '').toLowerCase().includes(q) ||
     (b.description || '').toLowerCase().includes(q)
-  );
+  ));
 }
 
 function getStats() {
-  const total = data.books.length;
-  const totalSize = data.books.reduce((sum, b) => sum + (b.file_size || 0), 0);
+  const books = data.books.filter(b => !b.missing);
+  const total = books.length;
+  const totalSize = books.reduce((sum, b) => sum + (b.file_size || 0), 0);
 
   const byFormat = {};
   const byFolder = {};
-  for (const b of data.books) {
+  for (const b of books) {
     byFormat[b.format] = (byFormat[b.format] || 0) + 1;
     if (b.folder) byFolder[b.folder] = (byFolder[b.folder] || 0) + 1;
   }
@@ -295,9 +311,8 @@ module.exports = {
   upsertBook,
   getBookByPath,
   deleteBookByPath,
-  purgeOutsideRoot,
-  purgeExcludedFolders,
-  purgeMissing,
+  hideBookByPath,
+  refreshMissing,
   getAllBooks,
   searchBooks,
   getStats,
