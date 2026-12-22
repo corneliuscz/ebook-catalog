@@ -27,8 +27,6 @@ Více formátů téže knihy ve stejné složce se ukáže jako jedna kniha. Spo
 
 Vlevo je strom složek pod knihovnou. Složka s jedinou knihou se v něm neukáže, takže u uspořádání `Knihovna / kategorie / kniha` vidíte jen kategorie. Pokud automatika nesedí, zadejte v Nastavení, kolik úrovní složek jsou kategorie.
 
-Na konci knihy je místo „Další“ tlačítko „Dočteno“. Označí knihu jako přečtenou, nabídne hodnocení a příště ji otevře od začátku.
-
 ## Vzhled
 
 V Nastavení je světlý, tmavý nebo podle Windows. Vlastní téma je [styl Qt](https://doc.qt.io/qt-6/stylesheet-reference.html) uložený jako `%APPDATA%\BookCatalog\themes\název.qss`. Má-li v názvu `dark`, použijí i karty a čtečka tmavé barvy.
@@ -40,6 +38,7 @@ Písmo ve čtečce zvětšíte tlačítky A− a A+, klávesami `Ctrl` `+` a `Ct
 ## Čtení a úpravy
 
 - Čtečka si u každé knihy pamatuje, kde jste skončili, a tlačítko pak nabídne „Pokračovat“. U rozečtené knihy ukazuje proužek, kolik máte přečteno. Obsah knihy otevřete tlačítkem **Obsah**.
+- Na konci knihy je místo „Další“ tlačítko „Dočteno“. Označí knihu jako přečtenou, nabídne hodnocení a příště ji otevře od začátku.
 - Pravým tlačítkem na knize ji rovnou otevřete nebo změníte stav a hodnocení. Více knih vyberete s `Ctrl` nebo `Shift`.
 - Všechny zkratky najdete v nabídce **☰ → Klávesové zkratky**.
 
@@ -65,6 +64,5 @@ Kód je pod licencí MIT, viz [LICENSE](LICENSE). Autorem původní aplikace je 
 Písma pod licenci MIT nespadají, mají SIL Open Font License 1.1:
 
 - Literata, Vollkorn a Source Sans 3: texty licencí a zdroje jsou ve složce [fonts](fonts).
-- Mulish z původní aplikace: [OFL-Mulish.txt](src/renderer/fonts/OFL-Mulish.txt).
 
 Knihovny nejsou součástí repozitáře, stáhnou se při instalaci: PySide6 (LGPL 3.0) a pypdfium2 (BSD 3-Clause, Apache 2.0 a licence součástí PDFium).
