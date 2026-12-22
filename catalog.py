@@ -2,6 +2,7 @@
 import concurrent.futures
 import csv
 import datetime
+import hashlib
 import html
 import json
 import os
@@ -11,6 +12,7 @@ import re
 import sqlite3
 import struct
 import sys
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
@@ -27,6 +29,8 @@ FIELDS = ["title", "author", "series", "series_index", "publisher", "year", "lan
 
 MB = 1 << 20
 COVER_SIZE = QSize(330, 480)
+COVER_NAMES = ("cover.jpg", "cover.jpeg", "cover.png")
+MAX_COVER = 30 << 20
 PDF_TIMEOUT = 30
 
 
@@ -69,6 +73,12 @@ def author_sort(author):
     return f"{words[-1]}, {' '.join(words[:-1])}" if len(words) > 1 else author or ""
 
 
+def natural_author(author):
+    """'Čapek, Karel' -> 'Karel Čapek'. Lists of authors and anything longer than a name are left alone."""
+    match = re.fullmatch(r"([^\s,]+), ([^\s,]+(?: [^\s,]+){0,2})", author or "")
+    return f"{match[2]} {match[1]}" if match and match[2][0].isupper() else author
+
+
 def parse_filename(stem):
     for pattern in (r"(.+?)\s+\(([^)]+)\)\s+\(Z-Library\)", r"(.+?)\s+-\s+(.+)$", r"(.+?)\s+\(([^)]+)\)$"):
         if match := re.match(pattern, stem, re.I):
@@ -97,7 +107,7 @@ def meta_key(meta):
 
 
 def make_cover(data):
-    """Shrink cover image bytes to a small JPEG, or None when they are not a usable image."""
+    """Shrink cover image bytes to a small JPEG, or None when they are not a usable image. Runs in the Helper process."""
     buffer = QBuffer()
     buffer.setData(QByteArray(data))
     buffer.open(QIODevice.OpenModeFlag.ReadOnly)
@@ -127,7 +137,7 @@ def zip_read(archive, name, limit):
     with archive.open(name) as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
-        raise ValueError(f"{name}: too large")
+        raise ValueError(f"{name} je příliš velký")
     return data
 
 
@@ -198,26 +208,102 @@ class Epub:
 
     # Reader interface, shared with Mobi: chapters, html(), resource(), link().
     def open_text(self):
+        self.obfuscated = {}
         if "meta-inf/encryption.xml" in self.names:
             tree = ET.fromstring(zip_read(self.zip, self.names["meta-inf/encryption.xml"], 4 * MB))
             methods = [attr(e, "Algorithm") for e in tree.iter() if local(e) == "EncryptionMethod"]
             # Obfuscated fonts are normal in books without DRM.
             if any("idpf.org/2008/embedding" not in m and "ns.adobe.com/pdf/enc" not in m for m in methods):
                 raise Protected
+            for e in tree.iter():
+                if local(e) == "EncryptedData":
+                    method = next((attr(m, "Algorithm") for m in e.iter() if local(m) == "EncryptionMethod"), "")
+                    uri = next((attr(r, "URI") for r in e.iter() if local(r) == "CipherReference"), "")
+                    self.obfuscated[self.locate("", uri)] = method
         by_id = {attr(i, "id"): attr(i, "href") for i in self.items}
         spine = [attr(e, "idref") for e in self.package.iter() if local(e) == "itemref"]
         self.chapters = [n for n in (self.locate(self.opf, by_id[r]) for r in spine if r in by_id) if n]
         if not self.chapters:
-            raise ValueError("no readable chapters")
+            raise ValueError("v knize není žádný čitelný text")
+
+    def contents(self):
+        """[(title, chapter, anchor, level)]: the EPUB 3 navigation, or the older NCX."""
+        def walk(node, level, base):
+            for child in node:
+                kind = local(child)
+                if kind in ("navPoint", "li"):
+                    # Its own label comes first; nested entries follow it.
+                    link = next((e for e in child.iter() if local(e) in ("content", "a")), None)
+                    name = next((e for e in child.iter() if local(e) in ("navLabel", "a", "span")), None)
+                    target, _, anchor = (attr(link, "src") or attr(link, "href") if link is not None else "").partition("#")
+                    title, member = clean("".join(name.itertext())) if name is not None else None, self.locate(base, target)
+                    if title and member in self.chapters:
+                        entries.append((title, self.chapters.index(member), anchor, level))
+                    walk(child, level + 1, base)
+                elif kind in ("navMap", "nav", "ol", "body", "section", "div", "ncx", "html"):
+                    if kind != "nav" or attr(child, "type") in ("", "toc"):
+                        walk(child, level, base)
+
+        for wanted in (lambda i: "nav" in attr(i, "properties").split(),
+                       lambda i: attr(i, "media-type") == "application/x-dtbncx+xml"):
+            for item in filter(wanted, self.items):
+                entries, name = [], self.locate(self.opf, attr(item, "href"))
+                try:
+                    walk(ET.fromstring(zip_read(self.zip, name, 8 * MB)), 0, name)
+                except (ET.ParseError, ValueError, KeyError, TypeError):
+                    continue
+                if entries:
+                    return entries
+        return [(f"Část {i + 1}", i, "", 0) for i in range(len(self.chapters))]
 
     def html(self, index):
+        return body_html(self.text(index))
+
+    def text(self, index):
         data = zip_read(self.zip, self.chapters[index], 8 * MB)
         declared = re.search(rb"""(?i)(?:encoding|charset)\s*=\s*["']?([\w-]+)""", data[:1000])
         encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else declared[1].decode() if declared else "utf-8-sig"
         try:
-            return body_html(data.decode(encoding, "replace"))
+            return data.decode(encoding, "replace")
         except LookupError:
-            return body_html(data.decode("utf-8", "replace"))
+            return data.decode("utf-8", "replace")
+
+    def font_rules(self, index):
+        """Fonts the publisher chose for a chapter: {name: [archive members]}, [(selector, [names])]."""
+        text, base = self.text(index), self.chapters[index]
+        sheets = [(base, css) for css in re.findall(r"(?is)<style\b[^>]*>(.*?)</style", text)]
+        for tag in re.findall(r"(?i)<link\b[^<>]*>", text):
+            href = re.search(r"""(?i)\bhref\s*=\s*["']([^"']+)""", tag)
+            name = href and self.locate(base, href[1])
+            if name and name.lower().endswith(".css"):
+                sheets.append((name, zip_read(self.zip, name, 2 * MB).decode("utf-8", "replace")))
+        faces, rules = {}, []
+        for base, css in sheets:
+            for selector, names, source in css_fonts(css):
+                if selector.lower() != "@font-face":
+                    rules.append((selector, names))
+                elif member := source and self.locate(base, source):
+                    faces.setdefault(names[0].lower(), []).append(member)
+        return faces, rules
+
+    def font(self, member):
+        """A font file, with the usual obfuscation of the first bytes undone."""
+        data = zip_read(self.zip, member, 20 * MB)
+        method = self.obfuscated.get(member)
+        if not method:
+            return data
+        wanted = attr(self.package, "unique-identifier")
+        known = [e for e in self.package.iter() if local(e) == "identifier" and e.text]
+        known.sort(key=lambda e: attr(e, "id") != wanted)
+        if "idpf" in method:
+            key, length = hashlib.sha1(re.sub(r"\s", "", known[0].text if known else "").encode()).digest(), 1040
+        else:
+            uuids = (re.search(r"(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", e.text) for e in known)
+            key, length = bytes.fromhex(next((u[0] for u in uuids if u), "00").replace("-", "")), 1024
+        return bytes(b ^ key[i % len(key)] for i, b in enumerate(data[:length])) + data[length:]
+
+    def sizes(self):
+        return [self.zip.getinfo(name).file_size for name in self.chapters]
 
     def resource(self, index, url):
         name = self.locate(self.chapters[index], url)
@@ -231,10 +317,45 @@ class Epub:
         return (self.chapters.index(name), fragment) if name in self.chapters else None
 
 
+def named_font(data, family):
+    """Give a font its family name back; InDesign strips the names and Windows then refuses the font."""
+    entries = {data[at:at + 4]: at for at in range(12, 12 + 16 * struct.unpack_from(">H", data, 4)[0], 16)}
+    offset = struct.unpack_from(">L", data, entries[b"name"] + 8)[0]
+    count = struct.unpack_from(">H", data, offset + 2)[0]
+    if any(struct.unpack_from(">H", data, offset + 6 + 12 * i + 6)[0] == 1 for i in range(count)):
+        return data
+    # Qt garbles names outside ASCII when it loads a font from memory.
+    text = re.sub("[^ -~]", lambda c: f"{ord(c[0]):x}", family)[:60].encode("utf-16-be")
+    table = struct.pack(">3H", 0, 2, 30) + b"".join(
+        struct.pack(">6H", 3, 1, 1033, number, len(text), 0) for number in (1, 4)) + text
+    data = bytearray(data + bytes(-len(data) % 4))
+    padded = table + bytes(-len(table) % 4)
+    total = sum(struct.unpack(f">{len(padded) // 4}L", padded)) & 0xFFFFFFFF
+    struct.pack_into(">3L", data, entries[b"name"] + 4, total, len(data), len(table))
+    return bytes(data + padded)
+
+
+def css_fonts(css):
+    """[(selector, [font names], url)] of the rules that set a font. Everything else in the style sheet is ignored."""
+    first, *rest = css.split("/*")
+    found = []
+    for block in (first + "".join(part.partition("*/")[2] for part in rest)).split("}"):
+        head, _, body = block.rpartition("{")
+        selector = re.split("[{;]", head)[-1].strip()
+        family = re.search(r"(?i)(?:^|[;\s])font-family\s*:([^;]+)", body)
+        if selector and family:
+            names = [n.strip().strip("\"'").strip() for n in family[1].split("!")[0].split(",")]
+            source = re.search(r"""(?i)url\(\s*["']?([^"')]+)""", body)
+            found.append((selector, names, source and source[1].strip()))
+    return found
+
+
 def body_html(text):
+    # The body becomes a <div>, so that its class still works in the publisher's font rules.
     text = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>|<!--.*?-->", "", text)
     if match := re.search(r"(?i)<body\b[^>]*>", text):
-        text = re.split(r"(?i)</body\s*>", text[match.end():])[0]
+        kind = re.search(r"""(?i)\bclass\s*=\s*["']([\w\s-]*)""", match[0])
+        text = (f'<div class="x-body {kind[1] if kind else ""}">' + re.split(r"(?i)</body\s*>", text[match.end():])[0] + "</div>")
     # SVG wrapped cover pages: Qt knows <img> only.
     text = re.sub(r"""(?i)<image\b[^>]*?href\s*=\s*(["'])(.*?)\1[^>]*>""", r'<img src="\2">', text)
     # Qt has no XHTML mode: an empty <a id="x"/> would swallow the text after it.
@@ -261,6 +382,8 @@ class Mobi:
         self.file = open(path, "rb")
         try:
             head = self.file.read(78)
+            if head[60:68] not in (b"BOOKMOBI", b"TEXtREAd"):
+                raise ValueError("soubor není kniha MOBI, jen má její příponu")
             count = struct.unpack_from(">H", head, 76)[0]
             table = self.file.read(count * 8)
             self.offsets = [struct.unpack_from(">L", table, i * 8)[0] for i in range(count)]
@@ -286,7 +409,7 @@ class Mobi:
     def record(self, index):
         start, end = self.offsets[index], self.offsets[index + 1]
         if not 0 <= end - start <= 64 * MB:
-            raise ValueError("damaged record table")
+            raise ValueError("soubor je poškozený")
         self.file.seek(start)
         return self.file.read(end - start)
 
@@ -331,7 +454,7 @@ class Mobi:
         if self.encryption:
             raise Protected
         if self.version >= 8:
-            raise ValueError("AZW3 text is not supported")
+            raise ValueError("formát AZW3 aplikace neumí zobrazit")
         flags = struct.unpack_from(">H", self.head, 242)[0] if self.header_length >= 228 else 0
         if self.compression == 1:
             unpack = bytes
@@ -341,13 +464,13 @@ class Mobi:
             first, count = self.u32(112), self.u32(116)
             unpack = Huffman([self.record(first + i) for i in range(count)]).unpack
         else:
-            raise ValueError("unknown compression")
+            raise ValueError("neznámý způsob komprese")
         text, size = [], 0
         for i in range(1, self.text_records + 1):
             text.append(unpack(strip_trailing(self.record(i), flags)))
             size += len(text[-1])
             if size > 64 * MB:
-                raise ValueError("text too large")
+                raise ValueError("text knihy je příliš velký")
         text = b"".join(text)
         # Links are byte offsets into the text; turn the targets into named anchors.
         targets = sorted({int(n) for n in re.findall(rb"""filepos=["']?(\d+)""", text)})
@@ -362,10 +485,21 @@ class Mobi:
         parts = re.split(r"(?i)<mbp:pagebreak\b[^>]*>(?:</mbp:pagebreak>)?", body_html(text.decode(self.encoding, "replace")))
         self.chapters = [p for p in parts if re.search(r"(?i)<img\b", p) or plain_text(p)]
         if not self.chapters:
-            raise ValueError("no readable text")
+            raise ValueError("v knize není žádný čitelný text")
+
+    def contents(self):
+        """MOBI has no reliable list of chapters, so take the first line of each part."""
+        lines = ((plain_text(chapter) or "Obrázek").split("\n")[0] for chapter in self.chapters)
+        return [(line if len(line) <= 60 else line[:59] + "…", i, "", 0) for i, line in enumerate(lines)]
 
     def html(self, index):
         return self.chapters[index]
+
+    def font_rules(self, index):
+        return {}, []
+
+    def sizes(self):
+        return [len(chapter) for chapter in self.chapters]
 
     def resource(self, index, url):
         number = int(url) if url.isdigit() else 0
@@ -410,7 +544,7 @@ def palmdoc_unpack(data):
             i += 1
             distance = pair >> 3 & 0x7FF
             if not 0 < distance <= len(out):
-                raise ValueError("damaged text")
+                raise ValueError("text knihy je poškozený")
             for _ in range((pair & 7) + 3):
                 out.append(out[-distance])
     return bytes(out)
@@ -422,7 +556,7 @@ class Huffman:
     def __init__(self, records):
         huff = records[0]
         if huff[:4] != b"HUFF":
-            raise ValueError("damaged dictionary")
+            raise ValueError("soubor je poškozený")
         table1, table2 = struct.unpack_from(">LL", huff, 8)
         self.quick = struct.unpack_from(">256L", huff, table1)
         limits = struct.unpack_from(">64L", huff, table2)
@@ -432,7 +566,7 @@ class Huffman:
         self.phrases = []
         for record in records[1:]:
             if record[:4] != b"CDIC":
-                raise ValueError("damaged dictionary")
+                raise ValueError("soubor je poškozený")
             total, bits = struct.unpack_from(">LL", record, 8)
             for i in range(min(1 << min(bits, 16), total - len(self.phrases))):
                 start = 16 + struct.unpack_from(">H", record, 16 + i * 2)[0]
@@ -441,7 +575,7 @@ class Huffman:
 
     def unpack(self, data, depth=0):
         if depth > 20:
-            raise ValueError("damaged dictionary")
+            raise ValueError("soubor je poškozený")
         bits, left, out, size = int.from_bytes(data + bytes(8), "big"), len(data) * 8, [], 0
         shift = left + 32
         while left > 0:
@@ -449,7 +583,7 @@ class Huffman:
             entry = self.quick[code >> 24]
             length = entry & 31
             if not length:
-                raise ValueError("damaged text")
+                raise ValueError("text knihy je poškozený")
             if entry & 0x80:
                 high = ((entry >> 8) + 1 << 32 - length) - 1
             else:
@@ -468,14 +602,14 @@ class Huffman:
             out.append(phrase)
             size += len(phrase)
             if size > 16 * MB:
-                raise ValueError("text too large")
+                raise ValueError("text knihy je příliš velký")
         return b"".join(out)
 
 
 # ── PDF ───────────────────────────────────────────────────────────────────
 
 def read_pdf(path):
-    """Runs in a helper process, see PdfWorker."""
+    """Runs in the Helper process."""
     import pypdfium2
     document = pypdfium2.PdfDocument(path)
     info = document.get_metadata_dict()
@@ -497,19 +631,28 @@ def read_pdf(path):
             "year": find_year(info.get("CreationDate"))}, bytes(out.data())
 
 
-class PdfWorker:
-    """Reads PDFs in a separate process so that a broken file cannot crash or freeze the app."""
+class Helper:
+    """Reads PDFs and pictures in a separate process, so that a broken file cannot crash or freeze the app.
+
+    Pictures must not be decoded in the scanning thread: Qt's image loader and Python's global lock then block
+    each other when the window draws covers at the same moment, and the app hangs."""
 
     def __init__(self):
         self.pool = None
 
-    def read(self, path):
+    def cover(self, data):
+        try:
+            return self.run(make_cover, data)
+        except ValueError:
+            return None
+
+    def run(self, function, argument):
         self.pool = self.pool or concurrent.futures.ProcessPoolExecutor(max_workers=1)
         try:
-            return self.pool.submit(read_pdf, path).result(timeout=PDF_TIMEOUT)
+            return self.pool.submit(function, argument).result(timeout=PDF_TIMEOUT)
         except (TimeoutError, concurrent.futures.BrokenExecutor) as error:
             self.close()
-            raise ValueError("PDF reader crashed or timed out") from error
+            raise ValueError("soubor se nepodařilo přečíst včas") from error
 
     def close(self):
         if self.pool:
@@ -538,10 +681,10 @@ def detect_format(path):
     return by_name
 
 
-def extract(path, fmt, pdf):
+def extract(path, fmt, helper):
     """Return (metadata, cover image bytes or None)."""
     if fmt == "pdf":
-        return pdf.read(path)
+        return helper.run(read_pdf, path)
     if fmt == "docx":
         return read_docx(path)
     if fmt == "kfx":
@@ -584,6 +727,12 @@ create table if not exists files(
     meta text not null default '{}', cover integer not null default 0,
     missing integer not null default 0, error text,
     folder_key text not null, name_key text not null, meta_key text);  -- for matching formats of one book
+create table if not exists places(  -- where reading stopped; position counts characters, so text size does not matter
+    file_id integer primary key references files(id) on delete cascade,
+    chapter integer not null, position integer not null, updated real not null,
+    progress real);  -- part of the book already read, 0 to 1
+create table if not exists folder_covers(  -- cover.jpg or cover.png lying next to a book
+    id integer primary key, folder text not null unique, stamp text not null, usable integer not null);
 create index if not exists files_book on files(book_id);
 create index if not exists files_folder_name on files(folder_key, name_key);
 create index if not exists files_folder_meta on files(folder_key, meta_key);
@@ -639,6 +788,26 @@ def copy_database(source, target):
         b.close()
 
 
+def set_categories(books, levels):
+    """Add "category", the part of the folder path worth showing in the folder tree.
+
+    levels > 0: that many folder levels. 0: everything except folders made for a single book."""
+    counts, parents = {}, set()
+    for book in books:
+        counts[book["folder"]] = counts.get(book["folder"], 0) + 1
+        parent = os.path.dirname(book["folder"])
+        while parent and parent not in parents:
+            parents.add(parent)
+            parent = os.path.dirname(parent)
+    for book in books:
+        folder = book["folder"]
+        if levels:
+            folder = os.sep.join(folder.split(os.sep)[:levels])
+        elif counts[folder] == 1 and folder not in parents:
+            folder = os.path.dirname(folder)
+        book["category"] = folder
+
+
 class Catalog:
     """One instance per thread; SQLite handles the locking between them."""
 
@@ -651,6 +820,8 @@ class Catalog:
         self.db.execute("pragma foreign_keys = on")
         self.db.execute("pragma journal_mode = wal")
         self.db.executescript(SCHEMA)
+        if "progress" not in [column["name"] for column in self.db.execute("pragma table_info(places)")]:
+            self.db.execute("alter table places add column progress real")  # catalogs made before it existed
 
     def close(self):
         self.db.close()
@@ -677,42 +848,76 @@ class Catalog:
         root = self.get("library") or ""
         files = {}
         checked = {}  # folder -> is it in the library
+        owners = {}  # folder -> books that have a file there
+        pictures = {r["folder"]: r for r in self.db.execute("select * from folder_covers where usable")}
         for row in self.db.execute("select * from files"):
             folder = os.path.dirname(row["path"])
             if folder not in checked:
                 checked[folder] = self.in_library(row["path"])
             if checked[folder]:
                 files.setdefault(row["book_id"], []).append(dict(row))
+                if not row["missing"]:
+                    owners.setdefault(os.path.normcase(folder), set()).add(row["book_id"])
+        progress = {row[0]: row[1] for row in self.db.execute(  # the file read last wins
+            "select book_id, progress from places join files on files.id = file_id order by updated")}
         books = []
         for row in self.db.execute("select * from books"):
             if row["id"] not in files:
                 continue
             book = dict(row)
+            book["progress"] = progress.get(row["id"]) if row["status"] == "reading" else None
+            if not book["author_locked"]:
+                book["author"] = natural_author(book["author"])
+            if not 1400 <= (book["year"] or 0) <= datetime.date.today().year + 1:
+                book["year"] = None  # converters write year 101 when they do not know it
             book["files"] = sorted(files[row["id"]], key=lambda f: (f["missing"], ORDER.index(f["format"])))
             first = book["files"][0]
-            folder = parts_below(first["path"], root)[:-1]
-            book["folder"] = folder[-1] if folder else "Kořen"
+            book["folder"] = os.sep.join(parts_below(first["path"], root)[:-1])
             book["formats"] = list(dict.fromkeys(f["format"] for f in book["files"]))
             book["size"] = sum(f["size"] for f in book["files"])
             book["missing"] = bool(first["missing"])
             cover = next((f for f in book["files"] if f["cover"]), None)
             book["cover"] = str(self.covers / f"{cover['id']}.jpg") if cover else None
             book["cover_key"] = f"{cover['id']}-{cover['mtime']}" if cover else None
+            # A picture put next to the book wins over the one inside it, unless several books share the folder.
+            folder = os.path.normcase(os.path.dirname(first["path"]))
+            if folder in pictures and len(owners.get(folder, ())) <= 1:
+                picture = pictures[folder]
+                book["cover"] = str(self.covers / f"folder-{picture['id']}.jpg")
+                book["cover_key"] = f"folder-{picture['id']}-{picture['stamp']}"
             books.append(book)
+        set_categories(books, self.get("levels", 0))
         return books
 
+    def places(self, book_id):
+        """{file id: (chapter, position)}, the file read last comes first."""
+        return {row[0]: (row[1], row[2]) for row in self.db.execute(
+            "select file_id, chapter, position from places join files on files.id = file_id where book_id = ? "
+            "order by updated desc", (book_id,))}
+
     # ── Editing ──
-    def update(self, book_id, **values):
+    def set_place(self, file_id, chapter, position, progress=None):
+        with self.db:
+            if chapter or position:
+                # The file may have been removed from the catalog while it was open.
+                self.db.execute("insert or replace into places(file_id, chapter, position, updated, progress) "
+                                "select id, ?, ?, ?, ? from files where id = ?",
+                                (chapter, position, time.time(), progress, file_id))
+            else:
+                self.db.execute("delete from places where file_id = ?", (file_id,))
+
+    def update(self, *book_ids, **values):
         """Change rating, status, notes, title or author. An empty title or author goes back to the file's own."""
         if not values.keys() <= {"rating", "status", "notes", "title", "author"}:
             raise ValueError("unknown field")
         with self.db:
-            for key, value in values.items():
-                self.db.execute(f"update books set {key} = ? where id = ?", (value, book_id))
-                if key in ("title", "author"):
-                    self.db.execute(f"update books set {key}_locked = ? where id = ?", (bool(value), book_id))
-            if "title" in values or "author" in values:
-                self._refresh(book_id)
+            for book_id in book_ids:
+                for key, value in values.items():
+                    self.db.execute(f"update books set {key} = ? where id = ?", (value, book_id))
+                    if key in ("title", "author"):
+                        self.db.execute(f"update books set {key}_locked = ? where id = ?", (bool(value), book_id))
+                if "title" in values or "author" in values:
+                    self._refresh(book_id)
 
     def forget_files(self, file_ids):
         """Drop files from the catalog. A book goes with its last file."""
@@ -744,20 +949,22 @@ class Catalog:
         root = self.get("library")
         if not root or not os.path.isdir(root):
             raise LibraryUnavailable(root or "")
-        found, folders, unreadable = {}, [], []
+        found, folders, unreadable, pictures = {}, [], [], {}
         for folder, subfolders, names in os.walk(root, onerror=lambda e: unreadable.append(e.filename)):
             inner = parts_below(folder, root) or []
             subfolders[:] = [s for s in subfolders if self.visible([*inner, s, ""])]
             folders.append(folder)
+            picture = next((n for wanted in COVER_NAMES for n in names if n.lower() == wanted), None)
+            pictures[os.path.normcase(os.path.normpath(folder))] = picture and os.path.join(folder, picture)
             for name in names:
                 if os.path.splitext(name)[1].lower() in EXTENSIONS:
                     path = os.path.normpath(os.path.join(folder, name))
                     found[os.path.normcase(path)] = path
-        return found, folders, unreadable
+        return found, folders, unreadable, pictures
 
     def scan(self, progress=lambda done, total: None, cancelled=lambda: False, force=()):
         """Bring the catalog up to date. Never deletes a book: files that are gone are only marked."""
-        found, folders, unreadable = self.walk()
+        found, folders, unreadable, pictures = self.walk()
         # Scanned data can be read again, so do not wait for the disk after every book. User edits do wait.
         self.db.execute("pragma synchronous = normal")
         result = {"added": 0, "updated": 0, "missing": 0, "busy": [], "folders": folders, "unreadable": unreadable}
@@ -789,7 +996,7 @@ class Catalog:
         # Better formats first, so that grouping does not depend on file names.
         todo.sort(key=lambda t: (ORDER.index(EXTENSIONS[os.path.splitext(t[0])[1].lower()]), t[0].casefold()))
 
-        pdf = PdfWorker()
+        helper = Helper()
         try:
             for done, (path, stat, file_id) in enumerate(todo):
                 if cancelled():
@@ -802,15 +1009,44 @@ class Catalog:
                     continue
                 meta, cover, error = {}, None, None
                 try:
-                    meta, cover = extract(path, fmt, pdf)
-                    cover = make_cover(cover) if cover else None
+                    meta, cover = extract(path, fmt, helper)
+                    cover = helper.cover(cover) if cover else None
                 except Exception as problem:
                     error = f"{type(problem).__name__}: {problem}"
                 self._store(path, stat, file_id, fmt, meta, cover, error)
                 result["updated" if file_id else "added"] += 1
+            self._folder_covers(pictures, cancelled, helper)
         finally:
-            pdf.close()
+            helper.close()
         return result
+
+    def _folder_covers(self, pictures, cancelled, helper):
+        """pictures: every folder that was read -> its cover picture or None."""
+        known = {r["folder"]: r for r in self.db.execute("select * from folder_covers")}
+        for folder, path in pictures.items():
+            if cancelled():
+                return
+            row = known.get(folder)
+            if path is None:
+                if row:
+                    with self.db:
+                        self.db.execute("delete from folder_covers where id = ?", (row["id"],))
+                    (self.covers / f"folder-{row['id']}.jpg").unlink(missing_ok=True)
+                continue
+            try:
+                stat = os.stat(path)
+                stamp = f"{stat.st_size}-{stat.st_mtime_ns}"
+                if row and row["stamp"] == stamp:
+                    continue
+                image = helper.cover(pathlib.Path(path).read_bytes()) if stat.st_size <= MAX_COVER else None
+            except OSError:  # still being copied; the next scan tries again
+                continue
+            with self.db:
+                number = self.db.execute("insert into folder_covers(folder, stamp, usable) values (?, ?, ?) on conflict(folder) "
+                                         "do update set stamp = excluded.stamp, usable = excluded.usable returning id",
+                                         (folder, stamp, bool(image))).fetchone()[0]
+                if image:
+                    (self.covers / f"folder-{number}.jpg").write_bytes(image)
 
     @staticmethod
     def _identity(path, size, mtime):

@@ -1,4 +1,5 @@
 """Run with: .venv\\Scripts\\python -m unittest"""
+import hashlib
 import os
 import pathlib
 import sqlite3
@@ -6,13 +7,15 @@ import struct
 import tempfile
 import time
 import unittest
+from unittest import mock
 import zipfile
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PySide6.QtCore import QBuffer, QEventLoop, QIODevice, Qt, QTimer, QUrl
-from PySide6.QtGui import QImage, QTextDocument
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtCore import QBuffer, QEventLoop, QIODevice, QPoint, QPointF, Qt, QTimer, QUrl
+from PySide6.QtGui import QAccessible, QColor, QImage, QTextDocument, QWheelEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLabel, QToolButton, QWidget
 
 import app
 import catalog
@@ -189,6 +192,22 @@ class DataSafety(Base):
         self.assertFalse(self.assert_kept()["missing"])
 
 
+class OldCatalog(unittest.TestCase):
+    def test_places_from_before_progress_are_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = sqlite3.connect(pathlib.Path(folder) / "books.db")
+            db.executescript(catalog.SCHEMA.replace("progress real", "x real"))
+            db.executescript("""alter table places drop column x; insert into books(id) values (1);
+                insert into files(id, book_id, path, format, size, mtime, folder_key, name_key) values (1, 1, 'a', 'epub', 1, 1, '', '');
+                insert into places values (1, 2, 3, 4);""")
+            db.close()
+            for _ in range(2):  # the second start must not add the column again
+                cat = catalog.Catalog(folder)
+                self.assertEqual(cat.places(1), {1: (2, 3)})
+                cat.set_place(1, 2, 3, 0.4)
+                cat.close()
+
+
 class Scanning(Base):
     def test_excluded_folders_count_only_below_library(self):
         for name in ("Vynechat", ".skryté", "Ano"):
@@ -197,6 +216,35 @@ class Scanning(Base):
         self.cat.set("excluded", ["BookCatalog", "vynechat"])  # the library itself is inside a "BookCatalog" folder
         self.scan()
         self.assertEqual(list(self.books), ["Ano"])
+
+    def test_cover_picture_in_the_folder(self):
+        for name in ("jedna", "dvě"):
+            (self.lib / name).mkdir()
+            make_epub(self.lib / name / "a.epub", title=name)
+        make_epub(self.lib / "dvě" / "b.epub", title="druhá v téže složce")
+        self.scan()
+        embedded = self.books["jedna"]["cover_key"]
+        for name in ("jedna", "dvě"):
+            (self.lib / name / "Cover.JPG").write_bytes(picture("JPG", 300, 450))
+        self.scan()
+        self.assertEqual(QImage(self.books["jedna"]["cover"]).width(), 300)
+        self.assertNotIn("folder", self.books["dvě"]["cover_key"])  # whose would it be?
+        (self.lib / "jedna" / "Cover.JPG").write_bytes(b"nic")
+        self.scan()
+        self.assertEqual(self.books["jedna"]["cover_key"], embedded)
+        (self.lib / "jedna" / "Cover.JPG").write_bytes(picture("JPG", 200, 300))
+        self.scan()
+        self.assertEqual(QImage(self.books["jedna"]["cover"]).width(), 200)
+        (self.lib / "jedna" / "Cover.JPG").unlink()
+        self.scan()
+        self.assertEqual(self.books["jedna"]["cover_key"], embedded)
+
+    def test_scan_never_decodes_pictures_in_its_own_thread(self):
+        make_epub(self.lib / "a.epub")
+        (self.lib / "cover.jpg").write_bytes(picture("JPG", 300, 450))
+        with mock.patch("catalog.QImageReader", side_effect=AssertionError("this hangs the app")):
+            self.scan()
+        self.assertEqual(QImage(self.books["Kniha"]["cover"]).width(), 300)
 
     def test_broken_files_are_reported(self):
         (self.lib / "vadná.epub").write_bytes(b"nic")
@@ -250,6 +298,30 @@ class Grouping(Base):
         self.assertEqual(list(self.cat.covers.iterdir()), [])
 
 
+class NotABook(Base):
+    def test_web_page_named_mobi_is_explained(self):
+        (self.lib / "x.mobi").write_text("<!DOCTYPE html>" + "x" * 500)
+        self.scan()
+        book, = self.cat.books()
+        self.assertIn("není kniha MOBI", book["files"][0]["error"])
+
+
+class Categories(Base):
+    def test_book_folders_are_not_categories(self):
+        for folder, title in (("Sci-fi/Válka", "Válka"), ("Sci-fi/Robot", "Robot"), ("Sci-fi/Série", "Díl 1"),
+                              ("Sci-fi/Série", "Díl 2"), ("Poezie/Máj", "Máj"), ("", "Volná")):
+            (self.lib / folder).mkdir(parents=True, exist_ok=True)
+            make_epub(self.lib / folder / f"{title}.epub", title=title)
+        self.scan()
+        shown = lambda: {t: b["category"].replace(os.sep, "/") for t, b in self.books.items()}
+        self.assertEqual(shown(), {"Válka": "Sci-fi", "Robot": "Sci-fi", "Díl 1": "Sci-fi/Série", "Díl 2": "Sci-fi/Série",
+                                   "Máj": "Poezie", "Volná": ""})
+        self.cat.set("levels", 1)
+        self.scan()
+        self.assertEqual(shown(), {"Válka": "Sci-fi", "Robot": "Sci-fi", "Díl 1": "Sci-fi", "Díl 2": "Sci-fi",
+                                   "Máj": "Poezie", "Volná": ""})
+
+
 class Formats(Base):
     def test_epub(self):
         make_epub(self.lib / "a.epub", authors=("A B", "C D"), prefix="opf:", description="&lt;b&gt;Popis&lt;/b&gt; &amp;amp; víc",
@@ -272,7 +344,7 @@ class Formats(Base):
         make_epub(self.lib / "bomba.epub", body=" " * (9 << 20))
         bomb = catalog.open_book(self.lib / "bomba.epub", "epub")
         self.addCleanup(bomb.close)
-        with self.assertRaisesRegex(ValueError, "too large"):
+        with self.assertRaisesRegex(ValueError, "příliš velký"):
             bomb.html(0)
         for name, method, blocked in (("drm", "http://www.w3.org/2001/04/xmlenc#aes128-cbc", True),
                                       ("font", "http://www.idpf.org/2008/embedding", False)):
@@ -329,6 +401,51 @@ class Formats(Base):
         self.cat.export_csv(self.data / "x.csv")
         self.cat.export_json(self.data / "x.json")
         self.assertIn("'=1+1", (self.data / "x.csv").read_text("utf-8-sig"))
+
+
+class Contents(Base):
+    def test_epub_navigation_with_levels(self):
+        item = lambda title, inner="": f'<li><a href="c%201.xhtml#{title}">{title}</a>{inner}</li>'
+        nav = ('<html xmlns:epub="e"><body><nav epub:type="landmarks"><ol>' + item("špatně") + '</ol></nav><nav epub:type="toc"><ol>'
+               + item("Úvod", "<ol>" + item("Podkapitola") + "</ol>") + item("Konec") + "</ol></nav></body></html>")
+        ncx = ('<ncx><navMap><navPoint><navLabel><text>První</text></navLabel><content src="c%201.xhtml"/><navPoint><navLabel>'
+               '<text>Druhá</text></navLabel><content src="c%201.xhtml#x"/></navPoint></navPoint></navMap></ncx>')
+        for kind, data, expected in (
+                ('properties="nav" media-type="application/xhtml+xml"', nav,
+                 [("Úvod", 0, "Úvod", 0), ("Podkapitola", 0, "Podkapitola", 1), ("Konec", 0, "Konec", 0)]),
+                ('media-type="application/x-dtbncx+xml"', ncx, [("První", 0, "", 0), ("Druhá", 0, "x", 1)]),
+                ('media-type="application/x-dtbncx+xml"', "<rozbité", [("Část 1", 0, "", 0)])):
+            path = self.lib / "a.epub"
+            make_epub(path, extra=(("O/toc.xml", data),))
+            with zipfile.ZipFile(path) as z:
+                members = {n: z.read(n) for n in z.namelist()}
+            members["O/b.opf"] = members["O/b.opf"].replace(b"</manifest>", f'<item id="t" href="toc.xml" {kind}/></manifest>'.encode())
+            with zipfile.ZipFile(path, "w") as z:
+                for name, content in members.items():
+                    z.writestr(name, content)
+            book = catalog.open_book(path, "epub")
+            self.addCleanup(book.close)
+            self.assertEqual(book.contents(), expected)
+            book.close()
+
+    def test_mobi_parts_are_named_by_their_first_line(self):
+        make_mobi(self.lib / "a.mobi", text=b"<html><body><h1>Prvni</h1><p>x</p><mbp:pagebreak/><p>Druha</p></body></html>")
+        book = catalog.open_book(self.lib / "a.mobi", "mobi")
+        self.addCleanup(book.close)
+        self.assertEqual([entry[:2] for entry in book.contents()], [("Prvni", 0), ("Druha", 1)])
+
+    def test_author_order_and_nonsense_year(self):
+        make_epub(self.lib / "a.epub", authors=("Čapek, Karel",))
+        self.scan()
+        book = self.only()
+        self.assertEqual(book["author"], "Karel Čapek")
+        self.assertEqual(catalog.natural_author("Karel Čapek, Josef Čapek"), "Karel Čapek, Josef Čapek")
+        self.assertEqual(catalog.natural_author("SSH, the Secure Shell - The Guide"), "SSH, the Secure Shell - The Guide")
+        with self.cat.db:
+            self.cat.db.execute("update books set year = 101")
+        self.assertIsNone(self.cat.books()[0]["year"])
+        self.cat.update(book["id"], author="Čapek, Karel")  # what the user typed is never changed
+        self.assertEqual(self.cat.books()[0]["author"], "Čapek, Karel")
 
 
 class Windows(Base):
