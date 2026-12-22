@@ -3,7 +3,8 @@ dist/
 build/
 *.exe
 *.asar
-.claude/
+.claude/*
+!.claude/settings.json
 
 __pycache__/
 .venv/
