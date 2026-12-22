@@ -23,12 +23,30 @@ Složku aplikace pak nepřesouvejte, případně spusťte `setup.cmd` znovu.
 
 Více formátů téže knihy ve stejné složce se ukáže jako jedna kniha. Spojí se soubory se stejným jménem, nebo se stejným názvem a autorem uvnitř. Otevírá se EPUB, pak MOBI, pak PDF; jiný formát vyberete šipkou u tlačítka.
 
+## Kategorie
+
+Vlevo je strom složek pod knihovnou. Složka s jedinou knihou se v něm neukáže, takže u uspořádání `Knihovna / kategorie / kniha` vidíte jen kategorie. Pokud automatika nesedí, zadejte v Nastavení, kolik úrovní složek jsou kategorie.
+
+## Vzhled
+
+V Nastavení je světlý, tmavý nebo podle Windows. Vlastní téma je [styl Qt](https://doc.qt.io/qt-6/stylesheet-reference.html) uložený jako `%APPDATA%\BookCatalog\themes\název.qss`. Má-li v názvu `dark`, použijí i karty a čtečka tmavé barvy.
+
+Obálka se bere ze souboru `cover.jpg` nebo `cover.png` ve složce knihy, jinak přímo z knihy. Když je ve složce víc různých knih, soubor se nepoužije.
+
+Písmo ve čtečce zvětšíte tlačítky A− a A+, klávesami `Ctrl` `+` a `Ctrl` `−` nebo kolečkem myši s `Ctrl`. `Ctrl` `0` vrátí výchozí velikost. Vedle nich vyberete patkové nebo bezpatkové písmo, konkrétní písmo a řádkování. Volba „Písmo vydavatele“ použije písma, která si nese sama kniha. Přibalená písma Literata, Vollkorn a Source Sans 3 mají licenci OFL, viz složka `fonts`.
+
+## Čtení a úpravy
+
+- Čtečka si u každé knihy pamatuje, kde jste skončili, a tlačítko pak nabídne „Pokračovat“. U rozečtené knihy ukazuje proužek, kolik máte přečteno. Obsah knihy otevřete tlačítkem **Obsah**.
+- Pravým tlačítkem na knize ji rovnou otevřete nebo změníte stav a hodnocení. Více knih vyberete s `Ctrl` nebo `Shift`.
+- Všechny zkratky najdete v nabídce **☰ → Klávesové zkratky**.
+
 ## Data a záloha
 
 Vše je v `%APPDATA%\BookCatalog`: `books.db` (katalog), `books.bak.db` (záloha z posledního spuštění) a `covers` (obálky). Pro vlastní zálohu stačí zkopírovat celou složku při zavřené aplikaci.
 
 - Kniha, jejíž soubor zmizí, zůstane v katalogu jako chybějící i s poznámkou a hodnocením.
-- Mazání z aplikace přesouvá soubory do Koše.
+- Mazání z aplikace přesouvá soubory do Koše. Síťový disk Koš nemá, tam se aplikace zeptá na trvalé smazání.
 
 ## Vývoj
 

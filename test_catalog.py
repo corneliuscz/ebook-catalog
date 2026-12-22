@@ -485,11 +485,362 @@ class Windows(Base):
         window.search.setText("capek VALKA")
         self.assertEqual([b["title"] for b in window.model.rows], ["Válka s mloky"])
         window.search.setText("")
-        window.sort.setCurrentIndex(window.sort.findData("author"))
+        window.set_sort("author")
         self.assertEqual([b["title"] for b in window.model.rows], ["Válka s mloky", "Babička"])
         self.assertFalse(window.grab().isNull())
         window.as_list.setChecked(True)
         self.assertFalse(window.grab().isNull())
+
+    def test_wheel_scrolls_part_of_a_card(self):
+        for number in range(12):
+            make_epub(self.lib / f"{number}.epub", title=f"Kniha {number}")
+        window = self.window()
+        window.resize(700, 500)
+        bar = window.grid.verticalScrollBar()
+        self.wait(lambda: bar.maximum() > 500)
+        for animated in (True, False):
+            with mock.patch("app.animations_enabled", return_value=animated):
+                bar.setValue(0)
+                for _ in range(2):  # the second notch comes while the first one still glides
+                    QApplication.sendEvent(window.grid.viewport(), QWheelEvent(
+                        QPointF(50, 50), QPointF(50, 50), QPoint(), QPoint(0, -120), Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+                self.wait(lambda: bar.value() == 2 * QApplication.wheelScrollLines() * window.grid.LINE)
+
+    def test_own_colors_show_at_once_and_can_be_switched_off(self):
+        make_epub(self.lib / "a.epub")
+        window = self.window()
+        shown = lambda: window.grid.grab().toImage().pixelColor(2, 2).name()
+        original = shown()
+        dialog = app.Settings(window)
+        check, button, *_ = dialog.colors["background"]
+        with mock.patch("app.QColorDialog.getColor", return_value=QColor()):
+            check.click()
+        self.assertFalse(check.isChecked())  # nothing picked
+        with mock.patch("app.QColorDialog.getColor", return_value=QColor("#ff0000")):
+            check.click()
+        self.assertEqual((shown(), button.text()), ("#ff0000", "#ff0000"))
+        dialog.reject()
+        self.assertEqual(shown(), original)
+        dialog.save()
+        window.customize()
+        self.assertEqual(shown(), "#ff0000")
+        dialog = app.Settings(window)
+        check, button, *_ = dialog.colors["background"]
+        check.click()
+        self.assertEqual((shown(), button.text()), (original, original))
+        dialog.save()
+        self.assertIsNone(window.catalog.get("background"))
+
+    def test_sort_menu_and_table_header(self):
+        for title in "AB":
+            make_epub(self.lib / f"{title}.epub", title=title)
+        window = self.window()
+        window.catalog.update(window.books[0]["id"], rating=2)
+        window.catalog.update(window.books[1]["id"], rating=5)
+        window.reload()
+
+        def choose(name):
+            window.fill_sort_menu()
+            next(a for a in window.sort_menu.actions() if a.text() == name).trigger()
+            return [b["rating"] for b in window.model.rows]
+        self.assertEqual((app.stars(0), app.stars(2)), ("• • • • •", "★★☆☆☆"))
+        self.assertEqual(choose("Hodnocení"), [5, 2])  # best first without asking
+        self.assertEqual(choose("Od nejnižšího"), [2, 5])
+        self.assertEqual(window.sort.text(), "Hodnocení: od nejnižšího")
+        window.sort_by_column(0)
+        window.sort_by_column(0)
+        self.assertEqual(window.sort.text(), "Název: Z–A")
+
+    def test_folder_tree_filters_with_subfolders(self):
+        for folder, title in (("A/x", "1"), ("A/s", "2"), ("A/s", "3"), ("AB/y", "4")):
+            (self.lib / folder).mkdir(parents=True, exist_ok=True)
+            make_epub(self.lib / folder / f"{title}.epub", title=title)
+        window = self.window()
+        self.assertEqual(list(filter(None, window.folder_items)), ["A", f"A{os.sep}s", "AB"])
+        window.folders.setCurrentItem(window.folder_items["A"])
+        window.folder_items["A"].setExpanded(True)
+        self.assertEqual([b["title"] for b in window.model.rows], ["1", "2", "3"])
+        window.reload()
+        self.assertTrue(window.folder_items["A"].isExpanded())
+        self.assertEqual(len(window.model.rows), 3)
+
+    def test_keyboard_keeps_its_place_and_is_visible(self):
+        for title in "ABCDE":
+            make_epub(self.lib / f"{title}.epub", title=title)
+        window = self.window()
+        for view in (window.grid, window.table):
+            view.setCurrentIndex(window.model.index(2, 0))
+        window.reload()
+        self.assertEqual((window.grid.currentIndex().row(), window.table.currentIndex().row()), (2, 2))
+        window.catalog.forget_files([window.model.rows[4]["files"][0]["id"]])
+        window.grid.setCurrentIndex(window.model.index(4, 0))
+        window.reload()
+        self.assertEqual(window.grid.currentIndex().row(), 3)
+
+        window.activateWindow()
+        for box in (window.folders, window.formats):
+            window.search.setFocus()
+            before = box.grab().toImage()
+            box.setFocus()
+            self.assertNotEqual(before, box.grab().toImage())
+
+        dialogs = app.Detail(window, window.books[0]), app.Settings(window)
+        for dialog, editor in zip(dialogs, (dialogs[0].notes, dialogs[1].excluded)):
+            dialog.show()
+            dialog.activateWindow()
+            editor.setFocus()
+            QTest.keyClick(editor, Qt.Key.Key_Tab)
+            self.assertFalse(editor.hasFocus())
+            self.assertEqual(editor.toPlainText(), "")
+        for top in (window, *dialogs):
+            for widget in top.findChildren(QWidget):
+                inner = isinstance(widget.parent(), QAbstractSpinBox)
+                if widget.isVisibleTo(top) and widget.focusPolicy() & Qt.FocusPolicy.TabFocus and not inner:
+                    self.assertTrue(QAccessible.queryAccessibleInterface(widget).text(QAccessible.Text.Name), widget)
+        for dialog in dialogs:
+            dialog.reject()
+
+    def test_reader_font_and_line_spacing(self):
+        body = """<p style="font-family: 'Courier New', serif">a</p><p><font face="Arial">b</font></p>""" + "<p>slovo </p>" * 200
+        make_epub(self.lib / "a.epub", body=body)
+        show = lambda: app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader = show()
+        reader.show()
+        self.assertTrue(reader.spacings[1.5].isChecked())
+        reader.spacings[1.3].click()
+        height = reader.page.document().size().height()
+        reader.page.verticalScrollBar().setValue(1500)
+        top = reader.page.cursorForPosition(QPoint(0, 0)).position()
+        reader.spacings[1.75].click()
+        self.assertGreater(reader.page.document().size().height(), height + 200 * 6)
+        self.assertLess(abs(reader.page.cursorForPosition(QPoint(0, 0)).position() - top), 15)
+        reader.kinds[1].click()
+        self.assertEqual(reader.page.font().family(), "Source Sans 3")
+        self.assertEqual([b.isChecked() for b in reader.kinds], [False, True])
+        reader.change_text("reader_font", "Verdana")
+        self.assertFalse(any(b.isChecked() for b in reader.kinds))
+        reader.close()
+        reader = show()
+        reader.show()
+        self.assertEqual((reader.page.font().family(), reader.spacing, reader.spacings[1.75].isChecked()), ("Verdana", 1.75, True))
+        block = reader.page.document().begin()
+        while block.isValid():  # the book must not override the chosen font
+            self.assertFalse(block.begin().fragment().charFormat().fontFamilies())
+            block = block.next()
+        for family in ("Literata", "Georgia"):  # the same distance whatever the font adds on its own
+            reader.change_text("reader_font", family)
+            reader.page.setHtml("<p>" + "slovo " * 300 + "</p>")
+            reader.space_lines()
+            lines = reader.page.document().begin().layout()
+            self.assertAlmostEqual(lines.lineAt(2).y() - lines.lineAt(1).y(), 1.75 * 18, delta=1.1)
+        reader.close()
+
+    def test_nameless_font_gets_a_name(self):
+        font = bytearray((pathlib.Path(app.__file__).parent / "fonts" / "Vollkorn-Regular.ttf").read_bytes())
+        self.assertEqual(catalog.named_font(bytes(font), "X"), font)
+        entry = next(at for at in range(12, 1000, 16) if font[at:at + 4] == b"name")
+        struct.pack_into(">H", font, struct.unpack_from(">L", font, entry + 8)[0] + 2, 0)  # no names at all
+        number = app.QFontDatabase.addApplicationFontFromData(catalog.named_font(bytes(font), "Můj font"))
+        self.assertEqual(app.QFontDatabase.applicationFontFamilies(number), ["M16fj font"])
+        app.QFontDatabase.removeApplicationFont(number)
+
+    def test_publisher_fonts(self):
+        font = (pathlib.Path(app.__file__).parent / "fonts" / "Vollkorn-Regular.ttf").read_bytes()
+        key = hashlib.sha1(b"urn:x:1").digest()
+        hidden = bytes(b ^ key[i % 20] for i, b in enumerate(font[:1040])) + font[1040:]
+        css = """/* p { font-family: Arial } */ @font-face { font-family: "Kniha"; src: url(f/k.ttf) }
+            @font-face { font-family: Vadné; src: url(f/v.ttf) } @media all { body { font-family: Vadné, 'Kniha', serif } }
+            p::first-line { font-family: Arial } h1.a, h2 { color: red; font-family: sans-serif !important }"""
+        make_epub(self.lib / "a.epub", body='<link rel="stylesheet" href="s.css"/><p>text</p><h2>nadpis</h2><p>konec</p>',
+                  description="</dc:description><dc:identifier>urn:x:1</dc:identifier><dc:description>", extra=(
+                  ("O/s.css", css), ("O/f/k.ttf", hidden), ("O/f/v.ttf", b"nic"), ("META-INF/encryption.xml",
+                   '<e><EncryptedData><EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/><CipherData>'
+                   '<CipherReference URI="O/f/k.ttf"/></CipherData></EncryptedData></e>')))
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        self.assertEqual(book.font("O/f/k.ttf"), font)
+        reader = app.Reader(None, "a", book, self.cat)
+        reader.show()
+
+        def families():
+            block, found = reader.page.document().begin(), {}
+            while block.isValid():
+                if block.text().strip():
+                    found[block.text()] = (block.begin().fragment().charFormat().fontFamilies() or [None])[0]
+                block = block.next()
+            return found
+        self.assertEqual(families(), dict.fromkeys(("text", "nadpis", "konec")))
+        reader.fonts.setCurrentIndex(0)
+        self.assertEqual(families(), {"text": "Vollkorn", "nadpis": "Source Sans 3", "konec": "Vollkorn"})
+        self.assertFalse(any(b.isChecked() for b in reader.kinds))
+        reader.kinds[0].click()
+        self.assertEqual(families(), dict.fromkeys(("text", "nadpis", "konec")))
+        reader.close()
+
+    def test_detail_texts_take_only_the_space_they_need(self):
+        make_epub(self.lib / "a.epub", description="Dlouhý popis knihy. " * 80)
+        window = self.window()
+        detail = app.Detail(window, window.books[0])
+        detail.show()
+        qt.processEvents()
+        short, empty = detail.description.height(), detail.notes.height()
+        self.assertTrue(detail.more.isVisible())
+        detail.more.click()
+        self.assertGreater(detail.description.height(), 2 * short)
+        detail.more.click()
+        self.assertEqual(detail.description.height(), short)
+        detail.notes.setPlainText("a\nb\nc")
+        self.assertGreater(detail.notes.height(), empty * 1.5)
+        detail.close()
+
+    def test_reader_text_size_is_remembered(self):
+        make_epub(self.lib / "a.epub")
+        def show():
+            reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+            self.addCleanup(reader.done, 0)
+            reader.show()
+            return reader
+        reader = show()
+        height = reader.page.document().defaultFont().pixelSize()
+        reader.zoom(3)
+        self.assertEqual((height, reader.page.document().defaultFont().pixelSize()), (18, 24))
+        reader.done(0)
+        reader = show()
+        self.assertEqual(reader.page.document().defaultFont().pixelSize(), 24)
+        reader.zoom(99)
+        self.assertEqual((reader.size_, reader.larger.isEnabled()), (40, False))
+        reader.done(0)
+
+    def read_long_book(self):
+        text = "".join(f"<p>Odstavec {i} " + "slovo " * 40 + "</p>" for i in range(80))
+        make_epub(self.lib / "a.epub", body=text)
+        window = self.window()
+        book = window.books[0]
+
+        def show():
+            window.open_file(book, book["files"][0], window)
+            reader = next(iter(window.readers))
+            self.wait(lambda: reader.place is None)
+            return reader
+        return window, book, show
+
+    def test_reading_continues_where_it_stopped(self):
+        window, book, show = self.read_long_book()
+        self.assertEqual(app.Detail(window, book).findChild(QToolButton, "primary").text(), "Číst EPUB")
+        reader = show()
+        reader.page.verticalScrollBar().setValue(3000)
+        reader.close()
+        (chapter, place), = self.cat.places(book["id"]).values()
+        self.assertEqual(chapter, 0)
+        self.assertGreater(place, 1000)
+        self.cat.set("reader_size", 26)  # the place must not depend on the text size
+        reader = show()
+        self.assertLess(abs(reader.page.cursorForPosition(QPoint(0, 0)).position() - place), 150)
+        reader.close()
+        self.assertEqual(self.cat.books()[0]["status"], "reading")
+        self.assertEqual(app.Detail(window, book).findChild(QToolButton, "primary").text(), "Pokračovat v EPUB")
+
+    def test_progress_is_shown_for_books_being_read(self):
+        window, book, show = self.read_long_book()
+        reader = show()
+        bar = reader.page.verticalScrollBar()
+        bar.setValue(bar.maximum() // 2)
+        reader.close()
+        shown = window.books[0]  # refreshed without any other action
+        self.assertAlmostEqual(shown["progress"], 0.5, delta=0.1)
+        self.assertRegex(app.status_text(shown), r"^Rozečteno [45]\d %$")
+        window.grid.grab()
+        window.as_list.setChecked(True)
+        window.table.grab()
+        reader = show()
+        reader.page.verticalScrollBar().setValue(reader.page.verticalScrollBar().maximum())
+        reader.close()
+        self.assertEqual(app.status_text(window.books[0]), "Rozečteno 100 %")
+        self.cat.update(book["id"], status="read")
+        self.assertEqual(app.status_text(self.cat.books()[0]), "Přečteno")
+
+    def test_progress_counts_the_size_of_chapters(self):
+        reader = mock.Mock(sizes=[100, 300, 600])
+        reader.page.chapter = 1
+        reader.page.document().characterCount.return_value = 50
+        self.assertAlmostEqual(app.Reader.progress(reader, 25), 0.25)
+
+    def test_closing_the_window_keeps_the_place(self):
+        window, book, show = self.read_long_book()
+        show().page.verticalScrollBar().setValue(3000)
+        window.close()
+        self.assertTrue(self.cat.places(book["id"]))
+
+    def delete(self, network, trash):
+        make_epub(self.lib / "a.epub")
+        window = self.window()
+        detail = app.Detail(window, window.books[0])
+        yes = app.QMessageBox.StandardButton.Yes
+        with mock.patch.object(app, "on_network", lambda p: network), mock.patch.object(app, "message", return_value=yes) as asked, \
+                mock.patch.object(app, "move_to_trash", lambda p: trash):
+            detail.delete(detail.book["files"])
+        return asked.call_args_list
+
+    def test_delete_on_a_network_disk_asks_and_works(self):
+        asked, = self.delete(network=True, trash=False)
+        self.assertIn("trvale", asked.args[1])
+        self.assertFalse((self.lib / "a.epub").exists())
+        self.assertEqual(self.cat.books(), [])
+
+    def test_failed_trash_on_a_local_disk_never_deletes(self):
+        self.assertEqual(len(self.delete(network=False, trash=False)), 2)
+        self.assertTrue((self.lib / "a.epub").exists())
+        self.assertEqual(len(self.cat.books()), 1)
+
+    def test_many_books_counts_and_remembered_view(self):
+        for folder, title in (("A", "Jedna"), ("A", "Dvě"), ("B", "Tři"), ("B", "Čtyři")):
+            (self.lib / folder).mkdir(exist_ok=True)
+            make_epub(self.lib / folder / f"{title}.epub", title=title)
+        window = self.window()
+        window.grid.selectAll()
+        window.change([b["id"] for b in window.selected(window.grid)], rating=3, status="read")
+        self.assertEqual({(b["rating"], b["status"]) for b in self.cat.books()}, {(3, "read")})
+        self.assertIn("Vybráno: 4", window.count.text())  # the selection survives the refresh
+        window.search.setText("jedna")
+        self.assertEqual([window.folder_items[k].text(0) for k in ("A", "B")], ["A  (1)", "B  (0)"])
+        window.search.setText("nic takového")
+        self.assertTrue(window.clear.isVisible())
+        window.clear.click()
+        self.assertEqual(len(window.model.rows), 4)
+        window.as_list.setChecked(True)
+        window.set_sort("author")
+        window.close()
+        window = self.window()
+        self.assertTrue(window.as_list.isChecked())
+        self.assertEqual((window.sort_key, window.sort.text()), ("author", "Autor: A–Z"))
+
+    def test_themes(self):
+        self.addCleanup(lambda: app.apply_theme("light"))
+        (self.data / "themes").mkdir()
+        (self.data / "themes" / "Moje dark.qss").write_text("QWidget { color: #abcdef; }")
+        for name, expected in (("dark", app.DARK), ("light", app.LIGHT), ("Moje dark.qss", app.DARK), ("light", app.LIGHT)):
+            app.apply_theme(name, self.data)
+            self.assertEqual(app.colors, expected, name)
+        app.apply_theme("Moje dark.qss", self.data)
+        self.assertIn("#abcdef", qt.styleSheet())
+
+        def contrast(a, b):
+            light = []
+            for color in (a, b):
+                parts = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+                parts = [p / 12.92 if p <= 0.04045 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
+                light.append(0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2] + 0.05)
+            return max(light) / min(light)
+        for c in (app.LIGHT, app.DARK):
+            for text, back in (("text", "window"), ("text", "field"), ("text", "selected"), ("text", "hover"), ("text", "card"),
+                               ("text", "page"), ("muted", "window"), ("accent", "selected"), ("star", "card"), ("danger", "button"),
+                               ("danger", "hover")):
+                self.assertGreaterEqual(contrast(c[text], c[back]), 4.5, (text, back))
+            self.assertGreaterEqual(contrast("#ffffff", c["primary"]), 4.5)
+
+    def test_reader_drops_book_colours_only(self):
+        self.assertEqual(app.without_colors('<p style="color:#000; margin:1px">color: red <font color="black">x</font></p>'),
+                         '<p style=" margin:1px">color: red <font >x</font></p>')
 
     def test_new_file_appears_by_itself(self):
         make_epub(self.lib / "a.epub")
@@ -499,7 +850,7 @@ class Windows(Base):
 
     def test_reader_never_loads_disk_or_network(self):
         make_epub(self.lib / "a.epub")
-        reader = app.Reader(None, "t", catalog.open_book(self.lib / "a.epub", "epub"))
+        reader = app.Reader(None, "t", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
         self.addCleanup(lambda: reader.done(0))
         secret = self.lib / "tajné.png"
         secret.write_bytes(picture())
