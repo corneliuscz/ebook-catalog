@@ -1,0 +1,16 @@
+[project]
+name = "book-catalog"
+version = "1.0.0"
+description = "A personal ebook catalog for Windows."
+license = "MIT"
+requires-python = ">=3.14"
+dependencies = [
+    "pypdfium2==5.15.2",
+    "pyside6-essentials==6.12.1",
+]
+
+[tool.uv]
+package = false
+# Supply chain: wheels only (no third-party build code runs), nothing newer than 14 days.
+no-build = true
+exclude-newer = "14 days"

@@ -4,3 +4,7 @@ build/
 *.exe
 *.asar
 .claude/
+
+__pycache__/
+.venv/
+graphify-out/

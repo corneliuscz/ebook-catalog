@@ -1,29 +1,39 @@
-# A simple book catalog app for your ebook collection
-Hey everyone. Major ebook fan here. I have been looking for an app to catalog my ebook collection for a while now. While something like Calibre has existed forever it is extremely heavy and feels overkill for what I actually wanted from an ebook cataloging app.
+# Book Catalog
 
-I don't really like the term vibe coding so I will just say I used Claude to come up with a simple electron based app that does only what I need.
+Jednoduchý katalog e-knih pro Windows 10 a 11. Ukážete mu složku s knihami a on je zobrazí s obálkami, hodnocením, stavem čtení a poznámkami. Nic neposílá na internet a vaše soubory nemění.
 
-Give it access to your ebook folder and it will scan and show your ebooks in a grid or list view.
+Přepis [původní aplikace v Electronu](https://github.com/shanteshpatil/ebook-catalog) (autor shanteshpatil, licence MIT) do Pythonu a Qt.
 
-Add or remove books from your folder and they should update in the app in realtime.
+## Instalace
 
-Epubs can be read in the app itself but this is just to be able to see contents. It dosen't store your read progress etc
+1. Nainstalujte [uv](https://docs.astral.sh/uv/).
+2. Spusťte `setup.cmd`. Nainstaluje tři balíčky do složky `.venv` a na plochu dá zástupce **Book Catalog**.
 
-PDFs have a link to open them in your default app.
+Složku aplikace pak nepřesouvejte, případně spusťte `setup.cmd` znovu.
 
-Docx and Mobi files will show up in the app but without any covers.
+## Formáty
 
-You can give a Rating to books and mark them as Reading OR Read.
+| Formát | Název, autor, obálka | Otevření |
+|---|---|---|
+| EPUB | ano | v aplikaci |
+| MOBI, starší AZW | ano | v aplikaci (bez DRM) |
+| PDF, AZW3 | ano | ve výchozím programu |
+| DOCX | bez obálky | ve výchozím programu |
+| KFX | jen název souboru | ve výchozím programu |
 
-You can add notes to any book.
+Více formátů téže knihy ve stejné složce se ukáže jako jedna kniha. Spojí se soubory se stejným jménem, nebo se stejným názvem a autorem uvnitř. Otevírá se EPUB, pak MOBI, pak PDF; jiný formát vyberete šipkou u tlačítka.
 
-NOTE: I haven't tested this extensively and I don't assume any responsibility for data loss or performance.
+## Data a záloha
 
-INSTALLATION: Download as Zip from here and run the app. That's it.
+Vše je v `%APPDATA%\BookCatalog`: `books.db` (katalog), `books.bak.db` (záloha z posledního spuštění) a `covers` (obálky). Pro vlastní zálohu stačí zkopírovat celou složku při zavřené aplikaci.
 
-Would love to know if this actually works for some of you
+- Kniha, jejíž soubor zmizí, zůstane v katalogu jako chybějící i s poznámkou a hodnocením.
+- Mazání z aplikace přesouvá soubory do Koše.
 
-<img width="1386" height="893" alt="image" src="https://github.com/user-attachments/assets/e41da11c-ca38-4987-b67f-efc8231c968a" />
+## Vývoj
 
-<img width="1386" height="893" alt="image" src="https://github.com/user-attachments/assets/bd457263-d448-433f-8fea-52c7cefec03b" />
+```
+.venv\Scripts\python -m unittest
+```
 
+Závislosti jsou zamčené v `uv.lock` včetně kontrolních součtů. Instalují se jen hotové balíčky (wheel) starší než 14 dní. Aktualizace je vždy ruční: změnit verzi v `pyproject.toml`, spustit `uv lock`, `uv sync` a testy.

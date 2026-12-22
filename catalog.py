@@ -1,0 +1,892 @@
+"""Library data, scanning and ebook formats. No windows here; see app.py for the UI."""
+import concurrent.futures
+import csv
+import datetime
+import html
+import json
+import os
+import pathlib
+import posixpath
+import re
+import sqlite3
+import struct
+import sys
+import urllib.parse
+import xml.etree.ElementTree as ET
+import zipfile
+
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
+from PySide6.QtGui import QImage, QImageReader, QPainter
+
+# Order in which a book's formats are opened and their metadata preferred.
+ORDER = ["epub", "mobi", "pdf", "azw3", "azw", "kfx", "docx"]
+EXTENSIONS = {".epub": "epub", ".epub3": "epub", ".mobi": "mobi", ".pdf": "pdf", ".azw3": "azw3",
+              ".azw": "azw", ".kfx": "kfx", ".docx": "docx"}
+STATUSES = ["unread", "reading", "read"]
+FIELDS = ["title", "author", "series", "series_index", "publisher", "year", "language", "description"]
+
+MB = 1 << 20
+COVER_SIZE = QSize(330, 480)
+PDF_TIMEOUT = 30
+
+
+class LibraryUnavailable(Exception):
+    pass
+
+
+class Protected(Exception):
+    """The book's text is encrypted (DRM)."""
+
+
+# ── Small helpers ─────────────────────────────────────────────────────────
+
+def clean(value):
+    value = re.sub(r"\s+", " ", (value or "").replace("\0", "")).strip()
+    return value or None
+
+
+def plain_text(markup):
+    markup = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h\d)>", "\n", markup or "")
+    text = html.unescape(re.sub(r"<[^<>]+>", "", markup)).replace("\0", "")
+    return re.sub(r"[ \t]*\n\s*", "\n", text).strip() or None
+
+
+def find_year(value):
+    match = re.search(r"\d{4}", value or "")
+    return int(match[0]) if match else None
+
+
+def to_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def author_sort(author):
+    """'Karel Čapek, Josef Čapek' -> 'Čapek, Karel' (first author decides)."""
+    words = (author or "").split(",")[0].split()
+    return f"{words[-1]}, {' '.join(words[:-1])}" if len(words) > 1 else author or ""
+
+
+def parse_filename(stem):
+    for pattern in (r"(.+?)\s+\(([^)]+)\)\s+\(Z-Library\)", r"(.+?)\s+-\s+(.+)$", r"(.+?)\s+\(([^)]+)\)$"):
+        if match := re.match(pattern, stem, re.I):
+            return match[1].strip(), match[2].strip()
+    return re.sub(r"[_\-]+", " ", stem).strip() or stem, None
+
+
+def parts_below(path, root):
+    """Path components of path relative to root, or None when it is not inside root."""
+    path, root = os.path.normpath(path), os.path.normpath(root)
+    prefix = os.path.normcase(root).rstrip(os.sep) + os.sep
+    if not os.path.normcase(path).startswith(prefix):
+        return None
+    return path[len(prefix):].split(os.sep)
+
+
+def path_keys(path):
+    """(folder, file name without extension), comparable with ==."""
+    return os.path.split(os.path.splitext(os.path.normcase(path))[0])
+
+
+def meta_key(meta):
+    """Title and author reduced to plain words, or None when either is unknown."""
+    words = [" ".join(re.findall(r"\w+", (meta.get(k) or "").casefold())) for k in ("title", "author")]
+    return "|".join(words) if all(words) else None
+
+
+def make_cover(data):
+    """Shrink cover image bytes to a small JPEG, or None when they are not a usable image."""
+    buffer = QBuffer()
+    buffer.setData(QByteArray(data))
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader = QImageReader(buffer)
+    size = reader.size()
+    if size.width() > COVER_SIZE.width() or size.height() > COVER_SIZE.height():
+        reader.setScaledSize(size.scaled(COVER_SIZE, Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    if image.isNull():
+        return None
+    if image.hasAlphaChannel():
+        flat = QImage(image.size(), QImage.Format.Format_RGB32)
+        flat.fill(Qt.GlobalColor.white)
+        painter = QPainter(flat)
+        painter.drawImage(0, 0, image)
+        painter.end()
+        image = flat
+    out = QBuffer()
+    out.open(QIODevice.OpenModeFlag.WriteOnly)
+    return bytes(out.data()) if image.save(out, "JPG", 85) else None
+
+
+# ── ZIP based formats (EPUB, DOCX) ────────────────────────────────────────
+
+def zip_read(archive, name, limit):
+    """Read one member. Books are untrusted, so the unpacked size is capped."""
+    with archive.open(name) as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{name}: too large")
+    return data
+
+
+def local(element):
+    return element.tag.rsplit("}", 1)[-1].rsplit(":", 1)[-1] if isinstance(element.tag, str) else ""
+
+
+def attr(element, name):
+    return next((v for k, v in element.attrib.items() if k.rsplit("}", 1)[-1] == name), "")
+
+
+class Epub:
+    def __init__(self, path):
+        self.zip = zipfile.ZipFile(path)
+        try:
+            self.names = {n.lower(): n for n in self.zip.namelist()}
+            container = ET.fromstring(zip_read(self.zip, "META-INF/container.xml", MB))
+            self.opf = next(attr(e, "full-path") for e in container.iter() if local(e) == "rootfile")
+            self.package = ET.fromstring(zip_read(self.zip, self.opf, 16 * MB))
+            self.items = [e for e in self.package.iter() if local(e) == "item"]
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        self.zip.close()
+
+    def locate(self, base, href):
+        """Name of the archive member that href points to from member base, or None."""
+        target = urllib.parse.unquote(href.split("#")[0])
+        joined = posixpath.normpath(posixpath.join(posixpath.dirname(base), target)).lstrip("/")
+        return self.names.get(joined.lower())
+
+    def metadata(self):
+        node = next((e for e in self.package.iter() if local(e) == "metadata"), ET.Element("metadata"))
+        texts = {}
+        for e in node.iter():
+            if e is not node and clean(e.text):
+                texts.setdefault(local(e), []).append(e.text)
+        first = lambda name: clean(texts.get(name, [None])[0])
+        meta = {"title": first("title"), "publisher": first("publisher"), "language": first("language"),
+                "author": ", ".join(filter(None, map(clean, texts.get("creator", [])))) or None,
+                "year": find_year(first("date")),
+                "description": plain_text(texts.get("description", [None])[0])}
+        for e in node.iter():
+            if local(e) != "meta":
+                continue
+            key, value = attr(e, "name") or attr(e, "property"), attr(e, "content") or clean(e.text)
+            if key in ("calibre:series", "belongs-to-collection"):
+                meta["series"] = clean(value)
+            elif key in ("calibre:series_index", "group-position"):
+                meta["series_index"] = to_float(value)
+        return meta
+
+    def cover(self):
+        images = [i for i in self.items if attr(i, "media-type").startswith("image/")]
+        wanted = next((attr(e, "content") for e in self.package.iter()
+                       if local(e) == "meta" and attr(e, "name") == "cover"), None)
+        tests = [lambda i: "cover-image" in attr(i, "properties").split(),
+                 lambda i: wanted and wanted in (attr(i, "id"), attr(i, "href"), posixpath.basename(attr(i, "href"))),
+                 lambda i: "cover" in (attr(i, "id") + attr(i, "href")).lower(),
+                 lambda i: True]
+        for test in tests:
+            for item in filter(test, images):
+                if name := self.locate(self.opf, attr(item, "href")):
+                    return zip_read(self.zip, name, 20 * MB)
+        return None
+
+    # Reader interface, shared with Mobi: chapters, html(), resource(), link().
+    def open_text(self):
+        if "meta-inf/encryption.xml" in self.names:
+            tree = ET.fromstring(zip_read(self.zip, self.names["meta-inf/encryption.xml"], 4 * MB))
+            methods = [attr(e, "Algorithm") for e in tree.iter() if local(e) == "EncryptionMethod"]
+            # Obfuscated fonts are normal in books without DRM.
+            if any("idpf.org/2008/embedding" not in m and "ns.adobe.com/pdf/enc" not in m for m in methods):
+                raise Protected
+        by_id = {attr(i, "id"): attr(i, "href") for i in self.items}
+        spine = [attr(e, "idref") for e in self.package.iter() if local(e) == "itemref"]
+        self.chapters = [n for n in (self.locate(self.opf, by_id[r]) for r in spine if r in by_id) if n]
+        if not self.chapters:
+            raise ValueError("no readable chapters")
+
+    def html(self, index):
+        data = zip_read(self.zip, self.chapters[index], 8 * MB)
+        declared = re.search(rb"""(?i)(?:encoding|charset)\s*=\s*["']?([\w-]+)""", data[:1000])
+        encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else declared[1].decode() if declared else "utf-8-sig"
+        try:
+            return body_html(data.decode(encoding, "replace"))
+        except LookupError:
+            return body_html(data.decode("utf-8", "replace"))
+
+    def resource(self, index, url):
+        name = self.locate(self.chapters[index], url)
+        return zip_read(self.zip, name, 30 * MB) if name else None
+
+    def link(self, index, url):
+        if urllib.parse.urlsplit(url).scheme:
+            return None
+        target, _, fragment = url.partition("#")
+        name = self.locate(self.chapters[index], target) if target else self.chapters[index]
+        return (self.chapters.index(name), fragment) if name in self.chapters else None
+
+
+def body_html(text):
+    text = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>|<!--.*?-->", "", text)
+    if match := re.search(r"(?i)<body\b[^>]*>", text):
+        text = re.split(r"(?i)</body\s*>", text[match.end():])[0]
+    # SVG wrapped cover pages: Qt knows <img> only.
+    text = re.sub(r"""(?i)<image\b[^>]*?href\s*=\s*(["'])(.*?)\1[^>]*>""", r'<img src="\2">', text)
+    # Qt has no XHTML mode: an empty <a id="x"/> would swallow the text after it.
+    return re.sub(r"<(a|span|div|p|i|b|em|strong)\b([^<>]*)/>", r"<\1\2></\1>", text)
+
+
+def read_docx(path):
+    with zipfile.ZipFile(path) as archive:
+        if "docProps/core.xml" not in archive.namelist():
+            return {}, None
+        core = ET.fromstring(zip_read(archive, "docProps/core.xml", MB))
+    values = {local(e): e.text for e in core}
+    return {"title": clean(values.get("title")), "author": clean(values.get("creator")),
+            "description": plain_text(values.get("description") or values.get("subject")),
+            "year": find_year(values.get("created"))}, None
+
+
+# ── MOBI, AZW, AZW3 ───────────────────────────────────────────────────────
+
+class Mobi:
+    """Mobipocket container. Metadata works for all of them, text only for version 6 and older."""
+
+    def __init__(self, path):
+        self.file = open(path, "rb")
+        try:
+            head = self.file.read(78)
+            count = struct.unpack_from(">H", head, 76)[0]
+            table = self.file.read(count * 8)
+            self.offsets = [struct.unpack_from(">L", table, i * 8)[0] for i in range(count)]
+            self.offsets.append(os.fstat(self.file.fileno()).st_size)
+            self.head = self.record(0)
+            self.compression, _, _, self.text_records, _, self.encryption = struct.unpack_from(">HHLHHH", self.head)
+            self.is_mobi = self.head[16:20] == b"MOBI"
+            self.header_length = self.u32(20) if self.is_mobi else 0
+            self.version = self.u32(36) if self.is_mobi else 1
+            self.encoding = "utf-8" if self.is_mobi and self.u32(28) == 65001 else "cp1252"
+            self.first_image = self.u32(108) if self.is_mobi else None
+            self.name = head[:32].split(b"\0")[0].decode("latin-1")
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        self.file.close()
+
+    def u32(self, offset):
+        return struct.unpack_from(">L", self.head, offset)[0]
+
+    def record(self, index):
+        start, end = self.offsets[index], self.offsets[index + 1]
+        if not 0 <= end - start <= 64 * MB:
+            raise ValueError("damaged record table")
+        self.file.seek(start)
+        return self.file.read(end - start)
+
+    def exth(self):
+        found = {}
+        position = 16 + self.header_length
+        if not self.is_mobi or self.head[position:position + 4] != b"EXTH":
+            return found
+        count = struct.unpack_from(">L", self.head, position + 8)[0]
+        position += 12
+        for _ in range(count):
+            if position + 8 > len(self.head):
+                break
+            kind, length = struct.unpack_from(">LL", self.head, position)
+            if length < 8:
+                break
+            found.setdefault(kind, []).append(self.head[position + 8:position + length])
+            position += length
+        return found
+
+    def metadata(self):
+        exth = self.exth()
+        texts = lambda kind: [clean(html.unescape(v.decode(self.encoding, "replace"))) for v in exth.get(kind, [])]
+        first = lambda kind: next(iter(texts(kind)), None)
+        title = first(503)
+        if not title and self.is_mobi:
+            start, length = self.u32(84), self.u32(88)
+            title = clean(self.head[start:start + length].decode(self.encoding, "replace"))
+        return {"title": title or clean(self.name.replace("_", " ")),
+                "author": ", ".join(filter(None, texts(100))) or None,
+                "publisher": first(101), "year": find_year(first(106)), "language": first(524),
+                "description": plain_text(exth[103][0].decode(self.encoding, "replace")) if 103 in exth else None}
+
+    def cover(self):
+        for value in self.exth().get(201, []):
+            index = self.first_image + int.from_bytes(value, "big")
+            if len(value) == 4 and index < len(self.offsets) - 1:
+                return self.record(index)
+        return None
+
+    def open_text(self):
+        if self.encryption:
+            raise Protected
+        if self.version >= 8:
+            raise ValueError("AZW3 text is not supported")
+        flags = struct.unpack_from(">H", self.head, 242)[0] if self.header_length >= 228 else 0
+        if self.compression == 1:
+            unpack = bytes
+        elif self.compression == 2:
+            unpack = palmdoc_unpack
+        elif self.compression == 17480:
+            first, count = self.u32(112), self.u32(116)
+            unpack = Huffman([self.record(first + i) for i in range(count)]).unpack
+        else:
+            raise ValueError("unknown compression")
+        text, size = [], 0
+        for i in range(1, self.text_records + 1):
+            text.append(unpack(strip_trailing(self.record(i), flags)))
+            size += len(text[-1])
+            if size > 64 * MB:
+                raise ValueError("text too large")
+        text = b"".join(text)
+        # Links are byte offsets into the text; turn the targets into named anchors.
+        targets = sorted({int(n) for n in re.findall(rb"""filepos=["']?(\d+)""", text)})
+        pieces, last = [], 0
+        for target in targets:
+            if target <= len(text):
+                pieces += [text[last:target], b'<a name="fp%d"></a>' % target]
+                last = target
+        text = b"".join(pieces + [text[last:]])
+        text = re.sub(rb"""filepos=["']?(\d+)["']?""", lambda m: b'href="#fp%d"' % int(m[1]), text)
+        text = re.sub(rb"""(?i)(<img\b[^>]*?)recindex=["']?(\d+)["']?""", rb'\1src="\2"', text)
+        parts = re.split(r"(?i)<mbp:pagebreak\b[^>]*>(?:</mbp:pagebreak>)?", body_html(text.decode(self.encoding, "replace")))
+        self.chapters = [p for p in parts if re.search(r"(?i)<img\b", p) or plain_text(p)]
+        if not self.chapters:
+            raise ValueError("no readable text")
+
+    def html(self, index):
+        return self.chapters[index]
+
+    def resource(self, index, url):
+        number = int(url) if url.isdigit() else 0
+        record = (self.first_image or 0) + number - 1
+        return self.record(record) if number and self.first_image and record < len(self.offsets) - 1 else None
+
+    def link(self, index, url):
+        if not re.fullmatch(r"#fp\d+", url):
+            return None
+        anchor = f'<a name="{url[1:]}">'
+        return next(((i, url[1:]) for i, chapter in enumerate(self.chapters) if anchor in chapter), None)
+
+
+def strip_trailing(data, flags):
+    """Drop the index data some records carry after the text."""
+    size = len(data)
+    for bit in range(15, 0, -1):
+        if flags >> bit & 1:
+            value = 0
+            for byte in data[max(0, size - 4):size]:
+                value = (0 if byte & 0x80 else value) << 7 | byte & 0x7F
+            size -= value
+    if flags & 1 and size > 0:
+        size -= (data[size - 1] & 3) + 1
+    return data[:max(0, size)]
+
+
+def palmdoc_unpack(data):
+    out, i = bytearray(), 0
+    while i < len(data):
+        c = data[i]
+        i += 1
+        if 1 <= c <= 8:
+            out += data[i:i + c]
+            i += c
+        elif c < 0x80:
+            out.append(c)
+        elif c >= 0xC0:
+            out += bytes((32, c ^ 0x80))
+        elif i < len(data):
+            pair = c << 8 | data[i]
+            i += 1
+            distance = pair >> 3 & 0x7FF
+            if not 0 < distance <= len(out):
+                raise ValueError("damaged text")
+            for _ in range((pair & 7) + 3):
+                out.append(out[-distance])
+    return bytes(out)
+
+
+class Huffman:
+    """HUFF/CDIC compression used by some Kindle books."""
+
+    def __init__(self, records):
+        huff = records[0]
+        if huff[:4] != b"HUFF":
+            raise ValueError("damaged dictionary")
+        table1, table2 = struct.unpack_from(">LL", huff, 8)
+        self.quick = struct.unpack_from(">256L", huff, table1)
+        limits = struct.unpack_from(">64L", huff, table2)
+        # Per code length: smallest and largest code, left aligned to 32 bits.
+        self.low = [0] + [limits[i * 2] << 31 - i for i in range(32)]
+        self.high = [0] + [(limits[i * 2 + 1] + 1 << 31 - i) - 1 for i in range(32)]
+        self.phrases = []
+        for record in records[1:]:
+            if record[:4] != b"CDIC":
+                raise ValueError("damaged dictionary")
+            total, bits = struct.unpack_from(">LL", record, 8)
+            for i in range(min(1 << min(bits, 16), total - len(self.phrases))):
+                start = 16 + struct.unpack_from(">H", record, 16 + i * 2)[0]
+                length = struct.unpack_from(">H", record, start)[0]
+                self.phrases.append((record[start + 2:start + 2 + (length & 0x7FFF)], bool(length & 0x8000)))
+
+    def unpack(self, data, depth=0):
+        if depth > 20:
+            raise ValueError("damaged dictionary")
+        bits, left, out, size = int.from_bytes(data + bytes(8), "big"), len(data) * 8, [], 0
+        shift = left + 32
+        while left > 0:
+            code = bits >> shift & 0xFFFFFFFF
+            entry = self.quick[code >> 24]
+            length = entry & 31
+            if not length:
+                raise ValueError("damaged text")
+            if entry & 0x80:
+                high = ((entry >> 8) + 1 << 32 - length) - 1
+            else:
+                while length < 32 and code < self.low[length]:
+                    length += 1
+                high = self.high[length]
+            shift -= length
+            left -= length
+            if left < 0:
+                break
+            index = high - code >> 32 - length
+            phrase, ready = self.phrases[index]
+            if not ready:
+                phrase = self.unpack(phrase, depth + 1)
+                self.phrases[index] = phrase, True
+            out.append(phrase)
+            size += len(phrase)
+            if size > 16 * MB:
+                raise ValueError("text too large")
+        return b"".join(out)
+
+
+# ── PDF ───────────────────────────────────────────────────────────────────
+
+def read_pdf(path):
+    """Runs in a helper process, see PdfWorker."""
+    import pypdfium2
+    document = pypdfium2.PdfDocument(path)
+    info = document.get_metadata_dict()
+    title = clean(info.get("Title"))
+    # Leftovers such as "cover.pdf", "Microsoft Word - x.doc" or a bare ISBN are worse than the file name.
+    if title and re.search(r"(?i)\.(pdf|docx?|epub|mobi|indd|qxd)$|^[\d\-_]+$|^untitled$", title):
+        title = None
+    page = document[0]
+    width, height = page.get_size()
+    scale = min(COVER_SIZE.width() / width, COVER_SIZE.height() / height)
+    bitmap = page.render(scale=scale, rev_byteorder=True)
+    formats = {1: QImage.Format.Format_Grayscale8, 3: QImage.Format.Format_RGB888, 4: QImage.Format.Format_RGBX8888}
+    pixels = bytes(bitmap.buffer)  # QImage does not copy, keep it alive
+    image = QImage(pixels, bitmap.width, bitmap.height, bitmap.stride, formats[bitmap.n_channels])
+    out = QBuffer()
+    out.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(out, "PNG")
+    return {"title": title, "author": clean(info.get("Author")), "description": plain_text(info.get("Subject")),
+            "year": find_year(info.get("CreationDate"))}, bytes(out.data())
+
+
+class PdfWorker:
+    """Reads PDFs in a separate process so that a broken file cannot crash or freeze the app."""
+
+    def __init__(self):
+        self.pool = None
+
+    def read(self, path):
+        self.pool = self.pool or concurrent.futures.ProcessPoolExecutor(max_workers=1)
+        try:
+            return self.pool.submit(read_pdf, path).result(timeout=PDF_TIMEOUT)
+        except (TimeoutError, concurrent.futures.BrokenExecutor) as error:
+            self.close()
+            raise ValueError("PDF reader crashed or timed out") from error
+
+    def close(self):
+        if self.pool:
+            self.pool.kill_workers()
+            self.pool = None
+
+
+# ── Any format ────────────────────────────────────────────────────────────
+
+def detect_format(path):
+    """Kindle extensions are unreliable (.azw may hold three different formats), so look inside."""
+    by_name = EXTENSIONS[os.path.splitext(path)[1].lower()]
+    with open(path, "rb") as file:
+        head = file.read(68)
+    if by_name not in ("mobi", "azw", "azw3", "kfx"):
+        return by_name
+    if head[:4] == b"CONT" or head[:8] == b"\xeaDRMION\xee":
+        return "kfx"
+    if head[60:68] == b"BOOKMOBI":
+        try:
+            book = Mobi(path)
+        except (struct.error, IndexError, ValueError):
+            return by_name
+        book.close()
+        return "azw3" if book.version >= 8 else "azw" if by_name in ("azw", "azw3") else "mobi"
+    return by_name
+
+
+def extract(path, fmt, pdf):
+    """Return (metadata, cover image bytes or None)."""
+    if fmt == "pdf":
+        return pdf.read(path)
+    if fmt == "docx":
+        return read_docx(path)
+    if fmt == "kfx":
+        return {}, None
+    book = Epub(path) if fmt == "epub" else Mobi(path)
+    try:
+        meta = book.metadata()
+        try:
+            cover = book.cover()
+        except Exception:  # a broken cover must not cost the book its title
+            cover = None
+        return meta, cover
+    finally:
+        book.close()
+
+
+def open_book(path, fmt):
+    book = Epub(path) if fmt == "epub" else Mobi(path)
+    try:
+        book.open_text()
+    except BaseException:
+        book.close()
+        raise
+    return book
+
+
+# ── Catalog ───────────────────────────────────────────────────────────────
+
+SCHEMA = """
+create table if not exists settings(key text primary key, value text not null);
+create table if not exists books(
+    id integer primary key, title text, author text, series text, series_index real, publisher text,
+    year integer, language text, description text,
+    title_locked integer not null default 0, author_locked integer not null default 0,
+    rating integer not null default 0, status text not null default 'unread', notes text not null default '',
+    added text not null default current_timestamp);
+create table if not exists files(
+    id integer primary key, book_id integer not null references books(id) on delete cascade,
+    path text not null unique, format text not null, size integer not null, mtime integer not null,
+    meta text not null default '{}', cover integer not null default 0,
+    missing integer not null default 0, error text,
+    folder_key text not null, name_key text not null, meta_key text);  -- for matching formats of one book
+create index if not exists files_book on files(book_id);
+create index if not exists files_folder_name on files(folder_key, name_key);
+create index if not exists files_folder_meta on files(folder_key, meta_key);
+"""
+
+
+def prepare(folder):
+    """Check the database once at start-up, back it up or restore it. Returns a warning or None."""
+    folder = pathlib.Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    database, backup = folder / "books.db", folder / "books.bak.db"
+    warning = None
+    if database.exists() and not healthy(database):
+        damaged = folder / f"books.damaged-{datetime.datetime.now():%Y%m%d-%H%M%S}.db"
+        set_aside(database, damaged)
+        warning = f"Databáze byla poškozená. Odložena jako {damaged.name}."
+    if not database.exists() and backup.exists() and healthy(backup):
+        # A leftover journal of the old database must never be replayed into the restored one.
+        set_aside(database, folder / f"books.leftover-{datetime.datetime.now():%Y%m%d-%H%M%S}.db")
+        copy_database(backup, database)
+        warning = (warning or "Databáze chyběla.") + " Katalog je obnovený z poslední zálohy."
+    elif database.exists():
+        partial = folder / "books.bak.tmp"
+        partial.unlink(missing_ok=True)
+        copy_database(database, partial)
+        partial.replace(backup)
+    return warning
+
+
+def set_aside(database, target):
+    for suffix in ("", "-wal", "-shm"):
+        source = pathlib.Path(f"{database}{suffix}")
+        if source.exists():
+            source.replace(f"{target}{suffix}")
+
+
+def healthy(path):
+    connection = sqlite3.connect(path)
+    try:
+        return connection.execute("pragma quick_check").fetchone()[0] == "ok"
+    except sqlite3.DatabaseError:
+        return False
+    finally:
+        connection.close()
+
+
+def copy_database(source, target):
+    a, b = sqlite3.connect(source), sqlite3.connect(target)
+    try:
+        a.backup(b)
+    finally:
+        a.close()
+        b.close()
+
+
+class Catalog:
+    """One instance per thread; SQLite handles the locking between them."""
+
+    def __init__(self, folder):
+        self.folder = pathlib.Path(folder)
+        self.covers = self.folder / "covers"
+        self.covers.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.folder / "books.db", timeout=20)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("pragma foreign_keys = on")
+        self.db.execute("pragma journal_mode = wal")
+        self.db.executescript(SCHEMA)
+
+    def close(self):
+        self.db.close()
+
+    def get(self, key, default=None):
+        row = self.db.execute("select value from settings where key = ?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def set(self, key, value):
+        with self.db:
+            self.db.execute("insert or replace into settings values (?, ?)", (key, json.dumps(value)))
+
+    # ── Reading ──
+    def in_library(self, path):
+        parts = parts_below(path, self.get("library") or "\0")
+        return self.visible(parts) if parts else False
+
+    def visible(self, parts):
+        excluded = {name.strip(" \\/").casefold() for name in self.get("excluded", [])}
+        return not any(p.startswith(".") or p.casefold() in excluded for p in parts[:-1])
+
+    def books(self):
+        """Books with at least one file (present or missing) in the current library."""
+        root = self.get("library") or ""
+        files = {}
+        checked = {}  # folder -> is it in the library
+        for row in self.db.execute("select * from files"):
+            folder = os.path.dirname(row["path"])
+            if folder not in checked:
+                checked[folder] = self.in_library(row["path"])
+            if checked[folder]:
+                files.setdefault(row["book_id"], []).append(dict(row))
+        books = []
+        for row in self.db.execute("select * from books"):
+            if row["id"] not in files:
+                continue
+            book = dict(row)
+            book["files"] = sorted(files[row["id"]], key=lambda f: (f["missing"], ORDER.index(f["format"])))
+            first = book["files"][0]
+            folder = parts_below(first["path"], root)[:-1]
+            book["folder"] = folder[-1] if folder else "Kořen"
+            book["formats"] = list(dict.fromkeys(f["format"] for f in book["files"]))
+            book["size"] = sum(f["size"] for f in book["files"])
+            book["missing"] = bool(first["missing"])
+            cover = next((f for f in book["files"] if f["cover"]), None)
+            book["cover"] = str(self.covers / f"{cover['id']}.jpg") if cover else None
+            book["cover_key"] = f"{cover['id']}-{cover['mtime']}" if cover else None
+            books.append(book)
+        return books
+
+    # ── Editing ──
+    def update(self, book_id, **values):
+        """Change rating, status, notes, title or author. An empty title or author goes back to the file's own."""
+        if not values.keys() <= {"rating", "status", "notes", "title", "author"}:
+            raise ValueError("unknown field")
+        with self.db:
+            for key, value in values.items():
+                self.db.execute(f"update books set {key} = ? where id = ?", (value, book_id))
+                if key in ("title", "author"):
+                    self.db.execute(f"update books set {key}_locked = ? where id = ?", (bool(value), book_id))
+            if "title" in values or "author" in values:
+                self._refresh(book_id)
+
+    def forget_files(self, file_ids):
+        """Drop files from the catalog. A book goes with its last file."""
+        with self.db:
+            for file_id in file_ids:
+                row = self.db.execute("delete from files where id = ? returning book_id", (file_id,)).fetchone()
+                if row and self.db.execute("select 1 from files where book_id = ?", (row[0],)).fetchone():
+                    self._refresh(row[0])
+                elif row:
+                    self.db.execute("delete from books where id = ?", (row[0],))
+        for file_id in file_ids:
+            (self.covers / f"{file_id}.jpg").unlink(missing_ok=True)
+
+    def _refresh(self, book_id):
+        """Recompute a book's metadata from its files, best format first."""
+        rows = self.db.execute("select * from files where book_id = ?", (book_id,)).fetchall()
+        rows.sort(key=lambda r: (r["missing"], ORDER.index(r["format"])))
+        metas = [json.loads(r["meta"]) for r in rows]
+        merged = {f: next((m[f] for m in metas if m.get(f)), None) for f in FIELDS}
+        title, author = parse_filename(pathlib.Path(rows[0]["path"]).stem)
+        merged["title"] = merged["title"] or title
+        merged["author"] = merged["author"] or author
+        assignments = ", ".join(f"{f} = case when {f}_locked then {f} else :{f} end" if f in ("title", "author")
+                                else f"{f} = :{f}" for f in FIELDS)
+        self.db.execute(f"update books set {assignments} where id = :id", {**merged, "id": book_id})
+
+    # ── Scanning ──
+    def walk(self):
+        root = self.get("library")
+        if not root or not os.path.isdir(root):
+            raise LibraryUnavailable(root or "")
+        found, folders, unreadable = {}, [], []
+        for folder, subfolders, names in os.walk(root, onerror=lambda e: unreadable.append(e.filename)):
+            inner = parts_below(folder, root) or []
+            subfolders[:] = [s for s in subfolders if self.visible([*inner, s, ""])]
+            folders.append(folder)
+            for name in names:
+                if os.path.splitext(name)[1].lower() in EXTENSIONS:
+                    path = os.path.normpath(os.path.join(folder, name))
+                    found[os.path.normcase(path)] = path
+        return found, folders, unreadable
+
+    def scan(self, progress=lambda done, total: None, cancelled=lambda: False, force=()):
+        """Bring the catalog up to date. Never deletes a book: files that are gone are only marked."""
+        found, folders, unreadable = self.walk()
+        # Scanned data can be read again, so do not wait for the disk after every book. User edits do wait.
+        self.db.execute("pragma synchronous = normal")
+        result = {"added": 0, "updated": 0, "missing": 0, "busy": [], "folders": folders, "unreadable": unreadable}
+        rows = {os.path.normcase(r["path"]): r for r in self.db.execute("select * from files")}
+        with self.db:
+            for key, row in rows.items():
+                if key in found:
+                    if row["missing"] or row["path"] != found[key]:
+                        self.db.execute("update files set missing = 0, path = ? where id = ?", (found[key], row["id"]))
+                elif (not row["missing"] and self.in_library(row["path"])
+                        and not any(parts_below(row["path"], folder) for folder in unreadable)):
+                    self.db.execute("update files set missing = 1 where id = ?", (row["id"],))
+                    result["missing"] += 1
+
+        todo, new = [], {}
+        for key, path in found.items():
+            try:
+                stat = os.stat(path)
+            except OSError:
+                result["busy"].append(path)
+                continue
+            row = rows.get(key)
+            if row is None:
+                new.setdefault(self._identity(path, stat.st_size, stat.st_mtime_ns), []).append((path, stat))
+            elif row["id"] in force or (row["size"], row["mtime"]) != (stat.st_size, stat.st_mtime_ns):
+                todo.append((path, stat, row["id"]))
+        result["missing"] = max(0, result["missing"] - self._follow_renames(new))
+        todo += [(path, stat, None) for group in new.values() for path, stat in group]
+        # Better formats first, so that grouping does not depend on file names.
+        todo.sort(key=lambda t: (ORDER.index(EXTENSIONS[os.path.splitext(t[0])[1].lower()]), t[0].casefold()))
+
+        pdf = PdfWorker()
+        try:
+            for done, (path, stat, file_id) in enumerate(todo):
+                if cancelled():
+                    break
+                progress(done, len(todo))
+                try:
+                    fmt = detect_format(path)
+                except OSError:  # still being copied, or locked by another program
+                    result["busy"].append(path)
+                    continue
+                meta, cover, error = {}, None, None
+                try:
+                    meta, cover = extract(path, fmt, pdf)
+                    cover = make_cover(cover) if cover else None
+                except Exception as problem:
+                    error = f"{type(problem).__name__}: {problem}"
+                self._store(path, stat, file_id, fmt, meta, cover, error)
+                result["updated" if file_id else "added"] += 1
+        finally:
+            pdf.close()
+        return result
+
+    @staticmethod
+    def _identity(path, size, mtime):
+        return size, mtime, os.path.splitext(path)[1].lower()
+
+    def _follow_renames(self, new):
+        """Give a moved or renamed file its old record back. Ambiguous cases are left alone."""
+        lost = {}
+        for row in self.db.execute("select * from files"):
+            key = self._identity(row["path"], row["size"], row["mtime"])
+            if key in new and (row["missing"] or not self.in_library(row["path"]) and not os.path.exists(row["path"])):
+                lost.setdefault(key, []).append(row)
+        moved = 0
+        with self.db:
+            for key, rows in lost.items():
+                if len(rows) == 1 and len(new[key]) == 1 and key[0]:
+                    path = new.pop(key)[0][0]
+                    self.db.execute("update files set path = ?, folder_key = ?, name_key = ?, missing = 0 where id = ?",
+                                    (path, *path_keys(path), rows[0]["id"]))
+                    self._refresh(rows[0]["book_id"])
+                    moved += 1
+        return moved
+
+    def _find_book(self, fmt, folder_key, name_key, meta_key):
+        """The one book in the same folder that this file is another format of, or None."""
+        for column, key in (("name_key", name_key), ("meta_key", meta_key)):
+            rows = self.db.execute(f"""select distinct book_id from files f where folder_key = ? and {column} = ?
+                and not exists (select 1 from files where book_id = f.book_id and format = ?) limit 2""",
+                                   (folder_key, key, fmt)).fetchall()
+            if len(rows) == 1:
+                return rows[0][0]
+        return None
+
+    def _store(self, path, stat, file_id, fmt, meta, cover, error):
+        keys = (*path_keys(path), meta_key(meta))
+        values = (path, fmt, stat.st_size, stat.st_mtime_ns, json.dumps(meta, ensure_ascii=False), bool(cover), error, *keys)
+        with self.db:
+            if file_id:
+                book_id = self.db.execute("update files set path = ?, format = ?, size = ?, mtime = ?, meta = ?, cover = ?, "
+                                          "error = ?, folder_key = ?, name_key = ?, meta_key = ?, missing = 0 "
+                                          "where id = ? returning book_id", (*values, file_id)).fetchone()[0]
+            else:
+                book_id = self._find_book(fmt, *keys) or self.db.execute("insert into books default values").lastrowid
+                file_id = self.db.execute("insert into files(path, format, size, mtime, meta, cover, error, folder_key, "
+                                          "name_key, meta_key, book_id) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (*values, book_id)).lastrowid
+            target = self.covers / f"{file_id}.jpg"
+            if cover:
+                target.write_bytes(cover)
+            else:
+                target.unlink(missing_ok=True)
+            self._refresh(book_id)
+
+    # ── Export ──
+    def export_csv(self, path):
+        # A title starting with = would run as a formula in Excel.
+        safe = lambda v: "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v
+        with open(path, "w", encoding="utf-8-sig", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["Název", "Autor", "Série", "Díl", "Rok", "Vydavatel", "Formáty", "Složka",
+                             "Velikost (B)", "Hodnocení", "Stav", "Poznámka", "Soubory"])
+            for b in self.books():
+                writer.writerow(map(safe, [b["title"], b["author"], b["series"], b["series_index"], b["year"], b["publisher"],
+                                           ", ".join(b["formats"]), b["folder"], b["size"], b["rating"], b["status"], b["notes"],
+                                           " | ".join(f["path"] for f in b["files"])]))
+
+    def export_json(self, path):
+        keys = [*FIELDS, "rating", "status", "notes", "added", "folder", "formats", "missing"]
+        data = [{**{k: b[k] for k in keys}, "files": [{k: f[k] for k in ("path", "format", "size")} for f in b["files"]]}
+                for b in self.books()]
+        with open(path, "w", encoding="utf-8") as file:
+            json.dump(data, file, ensure_ascii=False, indent=2)
+
+
+def data_folder():
+    return pathlib.Path(os.environ["APPDATA"]) / "BookCatalog"
+
+
+if __name__ == "__main__":
+    sys.exit("Spusťte book-catalog.pyw.")
