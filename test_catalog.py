@@ -439,6 +439,11 @@ class Formats(Base):
             start = time.perf_counter()
             catalog.usual_size([catalog.body_html(tag * 20000)])
             self.assertLess(time.perf_counter() - start, 2, tag)
+        start = time.perf_counter()
+        self.assertEqual(catalog.plain_text("a" + " " * 200000 + "b \n\n \t c<br>d")[-6:], " b\nc\nd")
+        book = mock.Mock(html=lambda *_: '<p>a<sup><a href="#x">1</a></sup></p><p id="x">1 ' + '<a href="">' * 20000 + "</p>", link=lambda *_: (0, "x"))
+        self.assertIsNone(catalog.note(book, 0, "#x"))
+        self.assertLess(time.perf_counter() - start, 2)
         self.assertEqual(catalog.body_html("a<!-- > <p> -->b<SCRIPT>x</script >c<style>d</style>e<!-- f"), "abce<!-- f")
         self.assertEqual(catalog.body_html("<svg><image width='1' xlink:href='a.png'/></svg>"), '<svg><img src="a.png"></svg>')
 
@@ -1595,6 +1600,63 @@ class Windows(Base):
         self.assertEqual((reader.search.isVisible(), reader.isVisible(), reader.page.extraSelections()), (False, True, []))
         reader.close()
 
+    def test_wheel_turns_pages(self):
+        make_epub(self.lib / "a.epub", body="<p>Odstavec textu.</p>" * 600)
+        self.cat.set("reader_paged", True)
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        qt.processEvents()
+
+        def wheel(*steps):
+            for step in steps:
+                qt.sendEvent(reader.page.viewport(), QWheelEvent(
+                    QPointF(9, 9), QPointF(9, 9), QPoint(), QPoint(0, step), Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+            return reader.page.index
+        with mock.patch.object(app.time, "monotonic", return_value=100.0) as now:
+            self.assertEqual(wheel(-120, -120, -120), 3)  # a mouse: one page a notch
+            self.assertEqual(wheel(120), 2)
+            now.return_value = 101.0
+            self.assertEqual(wheel(*[-25] * 40), 3)  # a swipe over a touchpad
+            now.return_value = 102.0
+            self.assertEqual(wheel(*[25] * 40), 2)
+        reader.close()
+
+    def test_search_starts_where_the_user_reads(self):
+        make_epub(self.lib / "a.epub", body="".join(f"<p>slovo {i} textu</p>" for i in range(900)))
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        qt.processEvents()
+        for paged in (False, True):
+            reader.change_text(reader_paged=paged)
+            for paragraph, count in ((700, 500), (3, 500)):
+                reader.page.scroll_to(reader.page.document().findBlockByNumber(paragraph).position())
+                first = reader.page.document().findBlock(reader.page.top()).blockNumber()
+                reader.start_search()
+                reader.sought.setText("slovo")
+                reader.next_hit(1)
+                self.assertLessEqual(abs(reader.hits[reader.hit][1] - first), 1, (paged, paragraph))
+                while reader.seeker.isActive():
+                    reader.seek_on()
+                self.assertEqual(len(reader.hits), count)
+                self.assertEqual(reader.hits, sorted(reader.hits))
+                self.assertLessEqual(abs(reader.hits[reader.hit][1] - first), 1, (paged, paragraph))  # more came before it
+                reader.sought.clear()
+                reader.seek()
+        reader.close()
+
+    def test_slider_waits_for_the_mouse(self):
+        make_epub(self.lib / "a.epub")
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        slider, values, shown = reader.sliders["reader_size"]
+        slider.setSliderDown(True)
+        slider.setValue(9)
+        self.assertEqual((shown.text(), self.cat.get("reader_size")), (str(values[9]), None))
+        slider.setSliderDown(False)
+        self.assertEqual((reader.page.size_, self.cat.get("reader_size")), (values[9], values[9]))
+        reader.close()
+
     def test_pages(self):
         words = "Loď se pomalu blížila k ostrovu a nad mořem visela mlha. " * 6
         parts = ["<h1>Úvod</h1>" + "".join(f"<h3>Nadpis {i}</h3><p>{words}</p><p>{words}</p>" for i in range(12)) + '<p id="end">Konec</p>',
@@ -1823,6 +1885,22 @@ class Windows(Base):
             window.scan()  # and the first one ends with an error
             self.wait(lambda: len(scans.call_args_list) == 5 and not window.thread_)
             window.close()
+
+    def test_a_book_opens_in_one_window(self):
+        make_epub(self.lib / "a.epub", body="<p>Text</p>" * 300)
+        self.scan()
+        window = self.window()
+        book = window.books[0]
+        file = book["files"][0]
+        window.open_file(book, file, window)
+        first = next(iter(window.readers))
+        window.open_file(book, file, window)
+        self.assertEqual(window.readers, {first})
+        first.end = QWidget()  # the closing page: reading starts again
+        window.open_file(book, file, window)
+        self.assertEqual(len(window.readers), 1)
+        self.assertNotIn(first, window.readers)
+        window.close()
 
     def test_replaced_file_shows_in_the_open_reader(self):
         make_epub(self.lib / "a.epub", body="<p>starý text</p>" * 300)

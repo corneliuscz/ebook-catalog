@@ -180,6 +180,10 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>Unknown author</translation>
     </message>
     <message>
+        <source>Nejbližších {} výskytů</source>
+        <translation>Nearest {} matches</translation>
+    </message>
+    <message>
         <source>Zmenšit písmo</source>
         <translation>Smaller text</translation>
     </message>
@@ -306,10 +310,6 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
     <message>
         <source>{} z {}</source>
         <translation>{} of {}</translation>
-    </message>
-    <message>
-        <source>Prvních {} výskytů</source>
-        <translation>First {} matches</translation>
     </message>
     <message>
         <source>Výskytů: {}</source>

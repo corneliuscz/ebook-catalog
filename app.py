@@ -306,6 +306,10 @@ def folded(text):
     return "".join(c for c in unicodedata.normalize("NFKD", (text or "").casefold()) if not unicodedata.combining(c))
 
 
+def decimal(value):
+    return f"{value:g}".replace(".", QLocale().decimalPoint())
+
+
 def flat(text):
     """Folded, but letter for letter, so that a place in the result is the same place in the text."""
     signs = dict(zip("’‘‚“”„«»–—‑", "''\'\"\"\"\"\"---"))
@@ -740,6 +744,7 @@ class Page(QTextBrowser):
     book = None
     chapter = 0
     turned = 0  # touchpads send many small steps
+    touched, swiped = 0, False  # when the last of them came, and whether they have turned a page
     LINE = 68  # letters; longer lines make the eye lose its place
     letters = LINE
     arrows = ()  # the buttons that lie over the left and the right margin
@@ -966,6 +971,10 @@ class Page(QTextBrowser):
         if not self.pages or event.position().y() < self.pages[self.index][1] - self.pages[self.index][0]:
             super().mousePressEvent(event)  # else on a link of the next page, which is not seen
 
+    def top(self):
+        """The position in the text where the shown part begins."""
+        return self.marks[self.index] if self.pages else self.cursorForPosition(QPoint(0, 0)).position()
+
     def scroll_to(self, position, above=0):
         """Show the line with this position at the top, or so many pixels under it, or the page with it."""
         bar, cursor = self.verticalScrollBar(), QTextCursor(self.document())
@@ -985,9 +994,17 @@ class Page(QTextBrowser):
         if not zoom and not self.paged:
             super().wheelEvent(event)
             return
-        self.turned += event.angleDelta().y()
+        delta, now = event.angleDelta().y(), time.monotonic()
+        if not zoom and abs(delta) < 120:  # a touchpad: one swipe turns one page, however long it runs on
+            resting, self.touched = now - self.touched < 0.2, now
+            if not resting:
+                self.turned, self.swiped = 0, False
+            elif self.swiped:
+                return
+        self.turned += delta
         if steps := int(self.turned / 120):
             self.turned -= steps * 120
+            self.swiped = True
             self.zoomed.emit(steps) if zoom else self.leafed.emit(-1 if steps > 0 else 1)
 
     def loadResource(self, kind, url):
@@ -1742,8 +1759,7 @@ class Reader(QDialog):
         if self.end:
             self.settings.set_place(self.file_id, 0, 0)  # a finished book starts from the beginning next time
         elif self.file_id and not self.place:
-            page = self.page
-            position = page.marks[page.index] if page.pages else page.cursorForPosition(QPoint(0, 0)).position()
+            position = self.page.top()
             self.settings.set_place(self.file_id, self.page.chapter, position, self.progress(position))
 
     def progress(self, position):
@@ -1757,6 +1773,7 @@ class Reader(QDialog):
     def leave(self):
         self.saver.stop()
         self.seeker.stop()
+        self.slow.stop()
         try:
             self.remember()
         finally:
@@ -1850,7 +1867,7 @@ class Reader(QDialog):
     def build_finder(self):
         """A field and what was found in the text of the book, under the names of the chapters."""
         self.search, self.texts = QFrame(objectName="contents"), {}  # the plain text of the parts, kept for the next search
-        self.hits, self.hit, self.pattern = [], None, None
+        self.hits, self.hit, self.pattern, self.simple = [], None, None, None
         heading, self.close_finder = label(tr("Hledat v knize")), icon_button("close", tr("Zavřít hledání"), "flat")
         heading.setObjectName("group")
         self.close_finder.clicked.connect(lambda: self.show_finder.setChecked(False))
@@ -1906,13 +1923,15 @@ class Reader(QDialog):
         self.delay.stop()
         wanted = self.sought.text().strip()
         self.hits, self.hit, self.pattern, self.seen = [], None, finder(wanted) if len(wanted) > 1 else None, 0
+        self.start = self.reading_place()  # from here to the end of the book, then from its beginning
         self.shown = time.monotonic()
         self.seeker.start() if self.pattern else self.seeker.stop()
         self.list_hits()
         self.mark_hits()
 
     def seek_on(self):
-        chapter = self.seen
+        first_chapter, skipped = self.start
+        chapter = (first_chapter + self.seen) % len(self.book.chapters)
         if chapter not in self.texts:
             try:
                 text = catalog.plain_text(catalog.BLOCK.sub("\n", self.book.html(chapter, True))) or ""  # words of two blocks stay apart
@@ -1920,13 +1939,21 @@ class Reader(QDialog):
                 text = ""
             self.texts[chapter] = text, flat(text)
         text, simple = self.texts[chapter]
-        for number, match in enumerate(self.pattern.finditer(simple)):
-            if len(self.hits) == self.MOST:
-                break
+        numbered = enumerate(self.pattern.finditer(simple))
+        if self.seen == 0:
+            numbered = itertools.islice(numbered, skipped, None)
+        elif self.seen == len(self.book.chapters):  # the first section again, for what was above
+            numbered = itertools.islice(numbered, skipped)
+        found = []
+        for number, match in itertools.islice(numbered, self.MOST - len(self.hits)):
             first, last = match.span()
-            self.hits.append((chapter, number, text[max(0, first - 60):first], text[first:last], text[last:last + 90]))
+            found.append((chapter, number, text[max(0, first - 60):first], text[first:last], text[last:last + 90]))
+        at = bisect.bisect_left(self.hits, found[0]) if found else 0  # the list keeps the order of the book
+        self.hits[at:at] = found
+        if self.hit is not None and at <= self.hit:
+            self.hit += len(found)
         self.seen += 1
-        if self.seen == len(self.book.chapters) or len(self.hits) == self.MOST:
+        if self.seen > len(self.book.chapters) or len(self.hits) == self.MOST:
             self.seeker.stop()
         if not self.seeker.isActive() or time.monotonic() - self.shown > 0.3:
             self.list_hits()
@@ -1956,7 +1983,7 @@ class Reader(QDialog):
         self.count.setText(
             "" if not self.pattern else tr("Hledám…") if self.seeker.isActive() and not count
             else tr("{} z {}").format(self.hit + 1, count) if self.hit is not None
-            else tr("Prvních {} výskytů").format(count) if count == self.MOST
+            else tr("Nejbližších {} výskytů").format(count) if count == self.MOST
             else tr("Výskytů: {}").format(count) if count else tr("Nic nenalezeno"))
 
     def next_hit(self, step):
@@ -1968,10 +1995,24 @@ class Reader(QDialog):
             self.seek_on()
         if self.hits:
             here = self.hit
-            if here is None:  # the first one from the place where the user reads
-                here = next((i for i, hit in enumerate(self.hits) if hit[0] >= self.page.chapter), 0) - (step > 0)
+            if here is None:
+                place = self.reading_place()
+                here = next((i for i, hit in enumerate(self.hits) if hit[:2] >= place), 0) - (step > 0)
             self.show_hit((here + step) % len(self.hits))
             self.found.scrollToAnchor(f"h{self.hit}")
+
+    def reading_place(self):
+        """(section, number of the first match in it that is not above the shown text)"""
+        top, (_, places, wide) = self.page.top(), self.matches()
+        return self.page.chapter, bisect.bisect_left(places, top, key=lambda place: place[0] + bisect.bisect_left(wide, place[0]))
+
+    def matches(self):
+        """What was found in the shown section: (its flat text, [(start, end)], places of letters that take two in Qt)"""
+        if self.simple is None:
+            text = self.page.document().toRawText()
+            self.simple = flat(text), [i for i, c in enumerate(text) if ord(c) > 0xFFFF]
+        simple, wide = self.simple
+        return simple, [match.span() for match in self.pattern.finditer(simple)] if self.pattern else [], wide
 
     def show_hit(self, number):
         focus = self.focusWidget()
@@ -1989,19 +2030,19 @@ class Reader(QDialog):
         """Colour what was found in the shown part. Returns the position of the current hit."""
         marks, current = [], None
         if self.pattern and self.show_finder.isChecked():
-            text = self.page.document().toRawText()
-            simple, wide = flat(text), [i for i, c in enumerate(text) if ord(c) > 0xFFFF]  # these take two places in Qt
-            places = [match.span() for match in itertools.islice(self.pattern.finditer(simple), 2000)]
+            simple, places, wide = self.matches()
             chosen = None
             if places and self.hit is not None and self.hits[self.hit][0] == self.page.chapter:
                 _, number, left, _, right = self.hits[self.hit]
                 squeeze = lambda part: re.sub(r"[\s\ufffc\ufdd0\ufdd1]", "", flat(part))
                 left, right = squeeze(left)[-20:], squeeze(right)[:20]
                 # The page can lack hidden parts or have more; the words around tell which one it is.
-                chosen = min(range(len(places)), key=lambda i: (
+                near = sorted(range(len(places)), key=lambda i: abs(i - number))[:200]
+                chosen = min(near, key=lambda i: (
                     squeeze(simple[max(0, places[i][0] - 60):places[i][0]])[-20:] != left, squeeze(simple[places[i][1]:places[i][1] + 60])[:20] != right,
                     abs(i - number)))
-            for i, (first, last) in enumerate(places):
+            start = max(0, (self.reading_place()[1] if chosen is None else chosen) - 1000)  # more marks would be slow
+            for i, (first, last) in enumerate(places[start:start + 2000], start):
                 mark = QTextEdit.ExtraSelection()
                 mark.cursor = QTextCursor(self.page.document())
                 mark.cursor.setPosition(first + bisect.bisect_left(wide, first))
@@ -2043,7 +2084,9 @@ class Reader(QDialog):
             row.addWidget(button)
         column.addLayout(row)
 
-        self.sliders = {}
+        self.sliders, self.sliding = {}, {}
+        self.slow = QTimer(self, singleShot=True, interval=150)  # a long section takes a while, so wait for the mouse to rest
+        self.slow.timeout.connect(self.settle)
         self.smaller, self.larger = QPushButton("A"), QPushButton("A")
         for button, name, keys, size, step in ((self.smaller, tr("Zmenšit písmo"), "Ctrl+-", 12, -1),
                                                (self.larger, tr("Zvětšit písmo"), "Ctrl++", 18, 1)):
@@ -2057,7 +2100,8 @@ class Reader(QDialog):
                 ("reader_spacing", tr("Řádkování"), Page.SPACINGS, None, None),
                 ("reader_width", tr("Šířka textu"), self.WIDTHS, None, None)):
             slider = QSlider(Qt.Orientation.Horizontal, maximum=len(values) - 1, pageStep=1, accessibleName=name)
-            slider.valueChanged.connect(lambda at, key=key, values=values: self.change_text(**{key: values[at]}))
+            slider.valueChanged.connect(lambda at, key=key: self.slide(key, at))
+            slider.sliderReleased.connect(self.settle)
             shown = label()
             shown.setWordWrap(False)
             self.sliders[key] = slider, values, shown
@@ -2206,16 +2250,30 @@ class Reader(QDialog):
         if top or self.page.paged and self.isVisible():
             self.page.scroll_to(top)
 
+    def slide(self, key, at):
+        slider, values, shown = self.sliders[key]
+        self.sliding = {key: values[at]}
+        shown.setText(decimal(values[at]))
+        self.slow.start() if slider.isSliderDown() else self.settle()
+
+    def settle(self):
+        self.slow.stop()
+        values, self.sliding = self.sliding, {}
+        if values:
+            self.change_text(**values)
+
     def change_text(self, **values):
         def change():
             for key, value in values.items():
                 self.settings.set(key, value)
             if "reader_page" in values:
                 self.recolor(load=False)
+            reload = values.keys() & {"reader_paged", "reader_font", "reader_page", "reader_align", "reader_normalize", "reader_size"} or (
+                "reader_width" in values and not self.settings.get("reader_normalize", True))  # sizes and margins are in pixels
+            if reload and self.page.pages:  # else Qt would lay out the old text once more; a scroll bar that goes and comes costs more
+                self.page.typeset("", True, False)
             self.show_text()
-            if values.keys() & {"reader_paged", "reader_font", "reader_page", "reader_align", "reader_normalize", "reader_size"} or (
-                    "reader_width" in values and not self.settings.get("reader_normalize", True)):  # sizes and margins are in pixels
-                self.load()
+            self.load() if reload else self.page.space_lines()
         self.keep_line(change)
 
     def show_text(self):
@@ -2241,9 +2299,8 @@ class Reader(QDialog):
         self.page.alignment = self.settings.get("reader_align")
         for side, button in self.sides.items():
             button.setChecked(side == self.page.alignment)
-        self.page.space_lines()
         for value, (slider, values, shown) in zip((size, self.page.spacing, self.page.letters), self.sliders.values()):
-            text = f"{value:g}".replace(".", QLocale().decimalPoint())
+            text = decimal(value)
             shown.setText(text)
             slider.setAccessibleDescription(text)
             with QSignalBlocker(slider):
@@ -2289,6 +2346,7 @@ class Reader(QDialog):
         self.page.look = self.look
         self.page.document().setDefaultStyleSheet(rules)
         self.page.typeset(without_colors(text, fonts=own), normalize, bool(found) and not normalize)
+        self.simple = None
         self.mark_hits()
 
     # shortcut: sizes in em follow the text size only when the chapter is loaded again, reload in change_text if it bothers
@@ -3408,8 +3466,19 @@ class Window(QMainWindow):
         run(Detail(self, book))
         self.reload()
 
-    def open_file(self, book, file, parent):
+    def open_file(self, book, file, parent, replaced=False):
         path = file["path"]
+        opened = next((reader for reader in self.readers if reader.file_id == file["id"]), None)
+        if opened and not replaced:  # two windows would overwrite each other's place
+            if opened.end:
+                opened.close()  # it shows the closing page; read the book again
+            else:
+                if isinstance(parent, QDialog):
+                    parent.accept()
+                opened.setWindowState(opened.windowState() & ~Qt.WindowState.WindowMinimized)
+                opened.raise_()
+                opened.activateWindow()
+                return
         if not os.path.isfile(path):
             message(parent, tr("Soubor chybí"), path, icon=QMessageBox.Icon.Warning)
             return
@@ -3455,7 +3524,7 @@ class Window(QMainWindow):
                 continue
             old.remember()
             others = set(self.readers)
-            self.open_file(book, file, self)
+            self.open_file(book, file, self, replaced=True)
             for new in self.readers - others:
                 new.restoreGeometry(old.saveGeometry())
                 old.close()

@@ -63,7 +63,7 @@ def clean(value):
 def plain_text(markup):
     markup = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h\d)>", "\n", markup or "")
     text = html.unescape(re.sub(r"<[^<>]+>", "", markup)).replace("\0", "")
-    return re.sub(r"[ \t]*\n\s*", "\n", text).strip() or None
+    return "\n".join(filter(None, map(str.strip, text.split("\n")))) or None
 
 
 def find_year(value):
@@ -889,7 +889,7 @@ def note(book, chapter, url):
         start = following if not found else start
     typed = marked or re.search(r"(?:foot|end|rear)note\b", target[2] + start[3])
     same = number and (re.match(rf"[\[(]?{re.escape(number[1])}(?!\d)", found) or attribute(start[3], "value") == number[1])
-    if not found or len(found) > 20_000 or not (typed or same or raised and start[2].lower() == "li"):
+    if not found or end - start.start() > 20_000 or not (typed or same or raised and start[2].lower() == "li"):
         return None
     # shortcut: only the first paragraph of a note marked by an anchor; the reader offers to go to the whole note.
     simple = re.sub(r"(?is)<a\b[^<>]*>(?:[\s\[]|<[^<>]*>)*[↩↑⏎↵←]\ufe0e?(?:[\s\]]|<[^<>]*>)*</a>", "", text[start.start():end])
