@@ -1101,7 +1101,8 @@ class FontDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option, index):
         # Separators too: with rows of two heights the last one is often cut, and the list hops to show it under the mouse.
-        return QSize(super().sizeHint(option, index).width(), 26)
+        # The width does not matter, the list is as wide as its box. Qt would load every font to find it, for seconds.
+        return QSize(0, 26)
 
     def paint(self, painter, option, index):
         if index.data(Qt.ItemDataRole.AccessibleDescriptionRole) == "separator":
@@ -1139,6 +1140,47 @@ class Title(QLabel):
     def paintEvent(self, event):
         text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
         QPainter(self).drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, text)
+
+
+class FontList(QComboBox):
+    """Our fonts, and those of the system from the moment somebody wants to choose: to find them takes a second."""
+    full = False
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.setItemDelegate(FontDelegate(self))
+        self.addItem(tr("Písmo vydavatele"), PUBLISHER)
+        self.insertSeparator(1)
+        for family in (*SERIF, *SANS):
+            self.addItem(family, family)
+        self.insertSeparator(self.count())
+        self.ours = self.count()
+
+    def choose(self, family):
+        with QSignalBlocker(self):
+            if self.findData(family) < 0 and not self.full:
+                self.addItem(family, family)
+            self.setCurrentIndex(self.findData(family))
+
+    def fill(self):
+        if self.full:
+            return
+        self.full, chosen = True, self.currentData()
+        with QSignalBlocker(self):
+            while self.count() > self.ours:
+                self.removeItem(self.ours)
+            for family in QFontDatabase.families(QFontDatabase.WritingSystem.Latin):
+                if family not in (*SERIF, *SANS) and not family.startswith("@") and QFontDatabase.isSmoothlyScalable(family):
+                    self.addItem(family, family)
+        self.choose(chosen)
+
+    def showPopup(self):
+        self.fill()
+        super().showPopup()
+
+    def focusInEvent(self, event):
+        self.fill()  # the arrow keys change the font without opening the list
+        super().focusInEvent(event)
 
 
 class Reader(QDialog):
@@ -1499,16 +1541,7 @@ class Reader(QDialog):
             self.kinds.append(button)
             row.addWidget(button, 1)
         column.addLayout(row)
-        self.fonts = QComboBox(accessibleName=tr("Písmo"))
-        self.fonts.setItemDelegate(FontDelegate(self.fonts))
-        self.fonts.addItem(tr("Písmo vydavatele"), PUBLISHER)
-        self.fonts.insertSeparator(1)
-        for family in (*SERIF, *SANS):
-            self.fonts.addItem(family, family)
-        self.fonts.insertSeparator(self.fonts.count())
-        for family in QFontDatabase.families(QFontDatabase.WritingSystem.Latin):
-            if family not in (*SERIF, *SANS) and not family.startswith("@") and QFontDatabase.isSmoothlyScalable(family):
-                self.fonts.addItem(family, family)
+        self.fonts = FontList(accessibleName=tr("Písmo"))
         self.fonts.setStyleSheet("QComboBox { combobox-popup: 0; }")  # a scrolling list, not all fonts at once
         self.fonts.setMaxVisibleItems(15)
         self.fonts.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -1656,8 +1689,7 @@ class Reader(QDialog):
                 slider.setValue(min(range(len(values)), key=lambda at: abs(values[at] - value)))
         for families, button in zip((SERIF, SANS), self.kinds):
             button.setChecked((font or self.theme_font) in families)
-        with QSignalBlocker(self.fonts):
-            self.fonts.setCurrentIndex(self.fonts.findData(font or self.theme_font))
+        self.fonts.choose(font or self.theme_font)
         self.normalize.setChecked(self.settings.get("reader_normalize", True))
         self.smaller.setEnabled(size > self.SMALLEST)
         self.larger.setEnabled(size < self.LARGEST)

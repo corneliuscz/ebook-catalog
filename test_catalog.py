@@ -1083,6 +1083,7 @@ class Windows(Base):
         reader.show()
         blocks = [reader.page.document().begin(), reader.page.document().begin().next()]
         self.assertEqual([bool(b.blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter) for b in blocks], [True, False])
+        reader.fonts.fill()
         heights = {reader.fonts.view().sizeHintForRow(row) for row in range(reader.fonts.count())}
         self.assertEqual(len(heights), 1)  # or the list of fonts hops under the mouse
         reader.close()
@@ -1282,6 +1283,24 @@ class Windows(Base):
             for text, side in {**sides, "Druhý. Loď": usual, "Nadpis třetí": flags.AlignLeft}.items():
                 self.assertTrue(look(text)[1] & side, f"{choice}: {text}")
         self.assertNotIn("NEVIDĚT", document.toPlainText())
+        reader.close()
+
+    def test_system_fonts_wait_until_they_are_wanted(self):
+        make_epub(self.lib / "a.epub")
+        self.cat.set("reader_font", "Nějaké systémové")
+        with mock.patch.object(app.QFontDatabase, "families", return_value=["Jiné", "Nějaké systémové", "@Jiné"]) as families, \
+                mock.patch.object(app.QFontDatabase, "isSmoothlyScalable", return_value=True):
+            reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+            reader.show()
+            reader.show_panel.click()
+            families.assert_not_called()
+            self.assertEqual(reader.fonts.currentText(), "Nějaké systémové")
+            reader.fonts.setFocus()
+            reader.fonts.fill()
+            families.assert_called_once()
+            self.assertEqual(reader.fonts.currentText(), "Nějaké systémové")
+            self.assertGreaterEqual(reader.fonts.findText("Jiné"), 0)
+            self.assertEqual(self.cat.get("reader_font"), "Nějaké systémové")
         reader.close()
 
     def test_click_elsewhere_closes_the_settings(self):
