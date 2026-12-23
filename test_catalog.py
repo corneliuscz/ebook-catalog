@@ -830,7 +830,7 @@ class Windows(Base):
             blocks = [reader.page.document().begin()]
             blocks += [blocks[0].next(), blocks[0].next().next()]
             flags = Qt.AlignmentFlag
-            for block, side in zip(blocks, (flags.AlignLeft, flags.AlignHCenter, flags.AlignJustify)):
+            for block, side in zip(blocks, (flags.AlignLeft, flags.AlignHCenter, flags.AlignLeft)):
                 self.assertTrue(block.blockFormat().alignment() & side, block.text()[:20])
             for block, spacing in zip(blocks, (1.3, 1.3, 1.5)):
                 last = block.layout().lineCount() - 1
@@ -1514,6 +1514,30 @@ class Windows(Base):
                               catalog.NORMAL)
         self.assertIn('<h2>N</h2>', text)
         self.assertIn('<span style="vertical-align: super" class="n">1</span>', text)
+
+    def test_mobi_keeps_indents_and_spaces(self):
+        make_mobi(self.lib / "a.mobi", text=b'''<html><body><p width="1em" align="justify">Jedna</p><p height="2em" width="11">Dva
+            <sup><small><font size="1">1</font></small></sup></p><p width="1em" align="center">Tri</p><div height="1em"></div><p width="1em">Ctyri</p>
+            <blockquote height="10%"><p width="0pt">Pet</p></blockquote></body></html>''')
+        book = catalog.open_book(self.lib / "a.mobi", "mobi")
+        for normalize in (False, True):
+            self.cat.set("reader_normalize", normalize)
+            reader = app.Reader(None, "a", book, self.cat)
+            reader.show()
+            size, look, block = reader.page.size_, {}, reader.page.document().begin()
+            while block.isValid():
+                shape = block.blockFormat()
+                look[block.text()[:3].strip()] = round(shape.textIndent()), round(shape.topMargin()), shape.alignment() & Qt.AlignmentFlag.AlignJustify
+                block = block.next()
+            if normalize:
+                self.assertEqual({k: v[0] for k, v in look.items() if k}, dict.fromkeys(["Jed", "Dva", "Tri", "Cty", "Pet"], 0))
+                self.assertFalse(look["Jed"][2])
+            else:
+                self.assertEqual([look[k][0] for k in ("Jed", "Dva", "Tri", "Cty", "Pet")], [size, round(11 / 16 * size), 0, size, 0])
+                self.assertEqual([look[k][1] for k in ("Dva", "Tri", "Cty")], [2 * size, 0, size])  # an empty block makes space
+                self.assertTrue(look["Jed"][2])
+        self.assertIn(">1</sup>", book.html(0).replace("<sup>1", ">1"))
+        reader.close()
 
     def test_notes_in_mobi(self):
         """The anchors stand before the paragraph, behind the text of the note or behind its item in a list."""

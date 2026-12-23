@@ -1027,6 +1027,10 @@ class Mobi:
         if not self.chapters:
             raise ValueError(QT_TR_NOOP("v knize není žádný čitelný text"))
         self.normal = usual_size(self.chapters)
+        # Whether the usual paragraph is indented; a few thousand of them are enough to know.
+        widths = [w for w in itertools.islice((attribute(m[1], "width") for part in self.chapters
+                                               for m in re.finditer(r"<p\b([^<>]*)>", part)), 3000) if w]
+        self.indented = 2 * sum(w[0] in "123456789." for w in widths) > len(widths)
 
     def contents(self):
         """MOBI has no reliable list of chapters, so take the first line of each part."""
@@ -1039,7 +1043,9 @@ class Mobi:
         return entries
 
     def html(self, index, normalize=False):
-        return without_blank_note(self.normal[index]) if normalize else self.chapters[index]
+        text = without_blank_note(self.normal[index]) if normalize else mobi_styles(self.chapters[index], self.indented)
+        # Raised numbers are small by themselves; made smaller once more they cannot be read.
+        return re.sub(r"(?s)<su[pb]>.{0,300}?</su[pb]>", lambda m: re.sub(r"</?(?:small|font)\b[^<>]*>", "", m[0]), text)
 
     def rules(self, index):
         return []
@@ -1069,6 +1075,34 @@ BLANK_PAGE = re.compile(rf"(?i)^(?:\s*{BLANK_NOTE})+")
 
 def without_blank_note(text):
     return re.sub(rf"(?i)(>\s*){BLANK_NOTE}", r"\1", text)
+
+
+def mobi_styles(text, indented):
+    """In MOBI the width of a paragraph is the indent of its first line and the height is the space above it. Write them
+    as styles. In a book with indented paragraphs those without a height have no space between them."""
+    def size(attributes, name):
+        found = re.fullmatch(r"(-?\d*\.?\d+)(em|pt|px|%)?", attribute(attributes, name).lower())
+        if not found or found[2] == "%" and float(found[1]):  # parts of a page
+            return None
+        return found[1] + (found[2] or "px").replace("%", "px")
+
+    def styles(tag):
+        name, attributes = tag[1].lower(), tag[2]
+        indent, space = size(attributes, "width"), size(attributes, "height")
+        if attribute(attributes, "align").lower() in ("center", "right"):
+            indent = "0px"  # else the line would not be in the middle
+        css = [f"text-indent: {indent}"] if indent else []
+        if name == "p" and not space and indented:
+            space = "0px"
+        if space:
+            css.append(f"margin-{'bottom' if tag[3] and name == 'div' else 'top'}: {space}")
+            if name == "p":
+                css.append("margin-bottom: 0px")
+        if name == "blockquote":
+            css.append(f"margin-left: {QUOTE}em; margin-right: {QUOTE}em")
+        return f"<{tag[1]}{with_style(attributes, '; '.join(css))}>{tag[3] or ''}" if css else tag[0]
+    # An empty <div> only makes space; styled() hands it over to what follows.
+    return re.sub(r"(?i)<(p|div|blockquote|li|h[1-6])\b([^<>]*)>(\s*</div>)?", styles, text)
 
 
 def usual_size(chapters):

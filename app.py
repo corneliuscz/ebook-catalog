@@ -1843,6 +1843,7 @@ class Reader(QDialog):
                 cells = ", ".join(["table", *(f"td h{level}" for level in range(1, 7))])
                 rules += f"{cells} {{ font-size: {catalog.TAG_SIZES['table'] * self.page.size_:.0f}px; }}\n"
             if normalize:
+                text = re.sub(r"""(?i)(<(?:p|div|blockquote|li|td)\b[^<>]*?)\salign\s*=\s*["']?justify\b["']?""", r"\1", text)
                 text = catalog.epigraphs(text, self.page.size_)
                 text = re.sub(r"(?i)<hr\b[^<>]*>", "<hr>", text)
             text = re.sub(r"(?i)<hr\b(?![^<>]*\swidth\s*=)", '<hr width="25%"', text)  # short, in the middle
