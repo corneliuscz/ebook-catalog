@@ -41,7 +41,7 @@ Tlačítko **Aa** ve čtečce otevře nastavení čtení: barvu stránky (světl
 
 - Čtečka si u každé knihy pamatuje, kde jste skončili, a tlačítko pak nabídne „Pokračovat“. U rozečtené knihy ukazuje proužek, kolik máte přečteno. Obsah knihy otevřete tlačítkem vlevo nahoře.
 - Když soubor knihy vyměníte za opravený, aplikace si ho načte sama a otevřená čtečka přejde na novou verzi.
-- Šipky po stranách textu přecházejí mezi částmi knihy. Na konci knihy je dole tlačítko „Dočteno“. Označí knihu jako přečtenou, nabídne hodnocení a příště ji otevře od začátku.
+- Šipky po stranách textu i klávesy `←` a `→` přecházejí mezi částmi knihy. Na konci knihy je dole tlačítko „Dočteno“. Označí knihu jako přečtenou, nabídne hodnocení a příště ji otevře od začátku.
 - Pravým tlačítkem na knize ji rovnou otevřete nebo změníte stav a hodnocení. Více knih vyberete s `Ctrl` nebo `Shift`.
 - Všechny zkratky najdete v nabídce **☰ → Klávesové zkratky**.
 

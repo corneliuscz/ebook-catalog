@@ -17,7 +17,7 @@ from PySide6.QtCore import (QT_TR_NOOP, QAbstractTableModel, QCollator, QItemSel
                             QEasingCurve, QPoint, QPropertyAnimation, QSignalBlocker, QRect, QRectF, QSize, Qt, QThread, QTimer, QTranslator, QUrl,
                             QVariantAnimation, Signal)
 from PySide6.QtGui import (QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QFontInfo, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath,
-                           QPixmap, QPixmapCache, QShortcut, QTextBlockFormat, QTextCursor, QTextDocument, QTextFormat)
+                           QPixmap, QPixmapCache, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextLength)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
                                QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
@@ -58,7 +58,7 @@ Ctrl nebo Shift + klik\tVybrat více knih
 Ctrl+A\tVybrat všechny knihy
 Pravé tlačítko\tNabídka pro vybrané knihy
 Ve čtečce
-Ctrl+← a Ctrl+→\tPředchozí a další část
+← a →\tPředchozí a další část
 Ctrl++, Ctrl+−, Ctrl+0\tVelikost písma""")
 
 # Neutral greys; the blue of the icon is left for what is active: buttons, progress, the chosen item.
@@ -722,6 +722,7 @@ class Page(QTextBrowser):
     size_, spacing = 18, SPACING  # height of the text in pixels and of its lines in multiples of it
     publisher = False  # every paragraph can have a font of its own
     captions = headings = ()  # cursors in the captions under pictures and in the big text of headings
+    credits = ()  # (cursor, width of the picture, its limit) of the short lines at the left edge of a picture
 
     def resizeEvent(self, event):
         self.fit()  # first, because Qt breaks the lines for the width it finds here
@@ -741,6 +742,13 @@ class Page(QTextBrowser):
         side = max(0, int((room - self.column()) / 2 - self.document().documentMargin()))
         if self.viewportMargins().left() != side:
             self.setViewportMargins(side, 0, side, 0)
+        room -= 2 * (side + self.document().documentMargin())
+        for cursor, width, limit in self.credits:
+            edge = max(0, int((room - min(width, limit.value(room))) / 2))
+            if cursor.blockFormat().leftMargin() != edge:
+                look = QTextBlockFormat()
+                look.setLeftMargin(edge)
+                cursor.mergeBlockFormat(look)
 
     def wheelEvent(self, event):
         if event.modifiers() != Qt.KeyboardModifier.ControlModifier:
@@ -761,13 +769,15 @@ class Page(QTextBrowser):
         return b""
 
     def typeset(self, text, normalize):
-        self.captions, self.headings = [], []
+        self.captions, self.headings, self.credits = [], [], []
         self.setHtml(text)
         if "<img" in text.lower():
             self.place_pictures()
+            self.find_captions()
         if normalize:
             self.find_headings()
         self.space_lines()
+        self.fit()  # the credits need to know the width
 
     def space_lines(self):
         # A distance and not a proportion, which would also stretch the space around pictures.
@@ -841,7 +851,7 @@ class Page(QTextBrowser):
     def place_pictures(self):
         """Centre pictures that stand alone, or they would move with the edge of the column when it gets wider.
         A big one inside a paragraph gets a line of its own; many books glue the caption to its side.
-        No picture is enlarged, whatever the book says; it would only show its pixels.
+        A picture is enlarged only when the book gives it a width, see width_limit.
         Qt narrows a wide picture but keeps the height that the book gives it, so forget that height."""
         document, found = self.document(), []
         block = document.begin()
@@ -856,8 +866,11 @@ class Page(QTextBrowser):
         for first, last, picture, alone in reversed(found):  # from the end, so that the positions stay true
             image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(picture.name()))
             width, height = (image.width(), image.height()) if isinstance(image, QImage) else (0, 0)
-            if width and (picture.width() or picture.height()):
-                wanted = min(width, picture.width() or width * picture.height() / height)
+            given = picture.width() or (picture.height() * width / height if height else 0)
+            exact = is_exact(picture.maximumWidth())
+            if width and (given or exact):
+                # Old MOBI files know only pixels and their page is some 500 to 600 wide, so that much is the whole column.
+                wanted = 10000 if exact or given > width and given >= 500 else given  # Qt narrows it to the largest allowed width
                 width, height = wanted, height * wanted / width
                 picture.setWidth(wanted)
                 picture.clearProperty(QTextFormat.Property.ImageHeight.value)
@@ -870,11 +883,59 @@ class Page(QTextBrowser):
                 middle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
                 middle.setTextIndent(0)
                 QTextCursor(document.findBlock(first)).mergeBlockFormat(middle)
-            elif document.characterAt(last) == "\u2028" and not document.findBlock(first).text()[
-                    :first - document.findBlock(first).position()].strip():
-                self.own_line(first, last)  # the book itself puts it above the text
             elif min(width, height) * min(1, picture.maximumWidth().value(self.column()) / max(1, width)) >= self.BIG_PICTURE:
                 self.own_line(first, last)
+
+    def find_captions(self):
+        """One or two paragraphs of small print right under a picture. More of them are not a caption but small text.
+        The first of two is short: the source of the picture, set at its left edge. The caption is in the middle."""
+        def small(block):
+            parts, found = block.begin(), False
+            while not parts.atEnd():
+                part = parts.fragment()
+                if part.text().strip(" \xa0\u2028\ufffc"):
+                    found = True
+                    if QFontInfo(part.charFormat().font()).pixelSize() >= self.size_:
+                        return False
+                parts += 1
+            return found and "\ufffc" not in block.text()
+
+        block = self.document().begin()
+        while block.isValid():
+            picture, block = block, block.next()
+            if "\ufffc" not in picture.text() or picture.text().replace("\ufffc", "").strip():
+                continue
+            lines = []
+            while block.isValid() and len(lines) < 3 and small(block):
+                lines.append(block)
+                block = block.next()
+            if not 0 < len(lines) < 3:
+                continue
+            above = QTextBlockFormat()
+            above.setTopMargin(20)
+            above.setBottomMargin(6)
+            above.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+            QTextCursor(picture).mergeBlockFormat(above)
+            for line in lines:
+                credit = len(lines) == 2 and line == lines[0] and len(line.text()) < 60
+                look = QTextBlockFormat()
+                look.setTopMargin(0)
+                look.setBottomMargin(self.AFTER_CAPTION if line == lines[-1] else 4)
+                look.setTextIndent(0)
+                look.setAlignment(Qt.AlignmentFlag.AlignLeft if credit or len(line.text()) > 150 else Qt.AlignmentFlag.AlignHCenter)
+                cursor = QTextCursor(line)
+                cursor.mergeBlockFormat(look)
+                if not self.publisher:
+                    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+                    sans = QTextCharFormat()
+                    sans.setFontFamilies([SANS[0]])
+                    cursor.mergeCharFormat(sans)
+                cursor.setPosition(line.position() + 1)  # behind the first letter, to have its font
+                self.captions.append(cursor)
+                if credit:
+                    shape = picture.begin().fragment().charFormat().toImageFormat()
+                    image = self.document().resource(QTextDocument.ResourceType.ImageResource.value, QUrl(shape.name()))
+                    self.credits.append((cursor, shape.width() or (image.width() if isinstance(image, QImage) else 0), shape.maximumWidth()))
 
     def own_line(self, first, last):
         """Split the paragraph around the picture between the two positions."""
@@ -962,16 +1023,33 @@ def known_selector(selector):
     return selector if re.fullmatch(r"[\w\s.,#>*-]+", selector) else None
 
 
-def width_limit(declarations, em, column):
-    """(share of the column, css) for the width that a book sets, or None. em and column are in pixels."""
-    found = []
-    for number, unit in re.findall(r"(?i)(?:^|[;\s])(?:max-)?width\s*:\s*(\d*\.?\d+)(%|px|r?em|pt)", declarations):
+def width_limit(declarations, em, column, box=False):
+    """(share of the column, css) for the width that a book sets, or None. em and column are in pixels.
+    Qt knows only max-width in a style sheet, so a mark in the number says that the book gave a width, which also
+    enlarges a small picture: a thousandth of a percent, or an odd number of pixels. A box never enlarges."""
+    found, exact = [], 0
+    for most, number, unit in re.findall(r"(?i)(?:^|[;\s])(max-)?width\s*:\s*(\d*\.?\d+)(%|px|r?em|pt)", declarations):
+        exact = exact or int(not most)
         if unit == "%":
-            found.append((float(number) / 100, f"{number}%"))
+            found.append((float(number) / 100, float(number), "%"))
         else:
             pixels = float(number) * {"px": 1, "pt": 4 / 3}.get(unit.lower(), em)
-            found.append((pixels / column, f"{pixels:.0f}px"))
-    return min(found, default=None)
+            found.append((pixels / column, pixels, "px"))
+    if re.search(r"(?i)(?:^|[;\s])width\s*:\s*auto", declarations):
+        found.append((1, 100, "%"))  # takes back a width from a more general rule
+    elif not exact and min(found, default=(1,))[0] >= 1:
+        return None  # max-width: 100% holds for every picture
+    if not found:
+        return None
+    share, number, unit = min(found)
+    exact = 0 if box else exact
+    return share, f"{number:.2f}{exact}%" if unit == "%" else f"{round(number / 2) * 2 + exact}px"
+
+
+def is_exact(limit):
+    """Whether width_limit marked this QTextLength as a width."""
+    percent = limit.type() == QTextLength.Type.PercentageLength
+    return round(limit.rawValue() * 1000) % 10 == 1 if percent else round(limit.rawValue()) % 2 == 1
 
 
 class FontDelegate(QStyledItemDelegate):
@@ -1054,6 +1132,9 @@ class Reader(QDialog):
             button.clicked.connect(lambda _=False, step=step: self.go(self.page.chapter + step))
             QShortcut(QKeySequence(keys), reading, lambda step=step: self.go(self.page.chapter + step))
         self.page.arrows = self.back, self.forward
+        for keys, step in (("Left", -1), ("Right", 1)):  # only in the text: sliders and the contents need these keys
+            QShortcut(QKeySequence(keys), self.page, lambda step=step: self.go(self.page.chapter + step),
+                      context=Qt.ShortcutContext.WidgetShortcut)
         for keys, step in (("Ctrl+-", -1), ("Ctrl++", 1), ("Ctrl+=", 1)):
             QShortcut(QKeySequence(keys), reading, lambda step=step: self.zoom(step))
         QShortcut(QKeySequence("Ctrl+0"), reading, lambda: self.change_text(reader_size=self.SIZE))
@@ -1516,10 +1597,13 @@ class Reader(QDialog):
     def load(self):
         own, chapter = self.settings.get("reader_font") != PUBLISHER, self.page.chapter
         normalize = self.settings.get("reader_normalize", True)
-        rules = f"a {{ color: {self.look['accent']}; }}\nimg {{ max-width: 100%; }}\n"
+        rules = f"a {{ color: {self.look['accent']}; }}\nimg {{ max-width: 100%; }}\nfigcaption {{ font-size: small; }}\n"
         try:
             text = self.picture_sizes(self.book.html(chapter, normalize))
             rules += self.picture_rules(chapter)
+            for name in {n for names in re.findall(r"""(?i)\bclass\s*=\s*["']([^"'<>]*)""", text) for n in names.split()}:
+                if catalog.CAPTION.search(name) and re.fullmatch(r"[\w-]+", name):
+                    rules += f".{name} {{ font-size: small; }}\n"
             if not own:
                 rules += self.publisher_rules(chapter)
         except Exception as error:
@@ -1529,7 +1613,7 @@ class Reader(QDialog):
 
     # shortcut: sizes in em follow the text size only when the chapter is loaded again, reload in change_text if it bothers
     def picture_sizes(self, text):
-        """Widths written right in the pictures. As the largest allowed width they never enlarge a small picture."""
+        """Widths written right in the pictures."""
         def limit(tag):
             style = re.search(r"""(?i)\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag[0])
             found = style and width_limit(style[1] or style[2] or "", self.page.size_, self.page.column())
@@ -1540,6 +1624,9 @@ class Reader(QDialog):
         """The widths that the book gives to pictures, or to the boxes around them, as a style sheet for Qt."""
         lines = []
         for selectors, declarations in self.book.size_rules(chapter):
+            if re.search(r"(?i)font-weight\s*:\s*(?:bold|[6-9]00)", declarations):  # of captions
+                lines += [(0, f"{selector} {{ font-weight: bold; }}") for selector in map(known_selector, selectors.split(","))
+                          if selector and catalog.CAPTION.search(selector)]
             limit = width_limit(declarations, self.page.size_, self.page.column())
             for selector in map(known_selector, selectors.split(",")) if limit else ():
                 last = re.split(r"[\s>]+", selector)[-1] if selector else ".x-body"
@@ -1550,7 +1637,8 @@ class Reader(QDialog):
                 if tag in ("", "img"):
                     lines.append((0 if full else 2, f"{selector} {{ max-width: {limit[1]}; }}"))
                 if tag != "img" and not full:
-                    lines.append((1, f"{selector} img {{ max-width: {limit[1]}; }}"))
+                    most = width_limit(declarations, self.page.size_, self.page.column(), box=True)[1]
+                    lines.append((1, f"{selector} img {{ max-width: {most}; }}"))
         # Of equal rules the last one wins: a small picture, then a small box, then a full width.
         return "\n".join(line for _, line in sorted(lines, key=lambda line: line[0])) + "\n"
 
@@ -2155,6 +2243,8 @@ class Window(QMainWindow):
         self.settle = QTimer(self, singleShot=True)
         self.watcher.directoryChanged.connect(lambda _: self.settle.start(SETTLE_MS))
         self.settle.timeout.connect(self.scan)
+        self.late = QTimer(self, singleShot=True, interval=SETTLE_MS)  # changes that wait for a dialog to close
+        self.late.timeout.connect(self.show_changes)
         self.customize()
         self.restore_view()
         QApplication.styleHints().colorSchemeChanged.connect(self.system_theme_changed)
@@ -2607,6 +2697,13 @@ class Window(QMainWindow):
             message(parent, tr("Nelze otevřít"), tr("Windows nemá program pro soubory {}.").format(file["format"].upper()),
                     icon=QMessageBox.Icon.Warning)
 
+    def show_changes(self):
+        if QApplication.activeModalWidget():
+            self.late.start()  # do not replace the list under an open dialog
+        else:
+            self.reload()
+            self.refresh_readers()
+
     def refresh_readers(self):
         """Open the new version of a book whose file was replaced while it was being read, in the same place."""
         for old in [r for r in self.readers if r.file_id in self.replaced and not r.end]:
@@ -2706,13 +2803,8 @@ class Window(QMainWindow):
             parts.append(tr("nepřístupné složky: {}").format(len(result["unreadable"])))
         self.statusBar().showMessage(tr("Načteno.") + " " + ", ".join(parts), 8000)
         if result["added"] or result["updated"] or result["missing"] or self.moved_since_load():
-            if QApplication.activeModalWidget():
-                self.settle.start(SETTLE_MS)  # do not replace the list under an open dialog, look again later
-            else:
-                self.reload()
-        self.replaced |= result["changed"]
-        if not QApplication.activeModalWidget():
-            self.refresh_readers()
+            self.replaced |= result["changed"]
+            self.show_changes()
         self.retries = self.retries + 1 if result["busy"] else 0
         if 0 < self.retries <= 5:
             self.settle.start(SETTLE_MS)
@@ -2742,6 +2834,7 @@ class Window(QMainWindow):
         self.watcher.directoryChanged.disconnect()
         QApplication.styleHints().colorSchemeChanged.disconnect(self.system_theme_changed)
         self.settle.stop()
+        self.late.stop()
         if self.thread_:
             self.thread_.done.disconnect()  # nobody is left to show the result
             self.thread_.requestInterruption()

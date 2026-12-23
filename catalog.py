@@ -40,6 +40,7 @@ COVER_NAMES = ("cover.jpg", "cover.jpeg", "cover.png")
 MAX_COVER = 30 << 20
 PDF_TIMEOUT = 30
 PICTURES = ("jpeg", "png", "gif", "webp", "bmp")  # not SVG: it can load other files, even from the network
+CAPTION = re.compile("(?i)caption|credit")  # in class names
 IN_APP = ("epub", "mobi", "azw")  # formats the reader shows
 
 
@@ -107,6 +108,11 @@ def parts_below(path, root):
 def path_keys(path):
     """(folder, file name without extension), comparable with ==."""
     return os.path.split(os.path.splitext(os.path.normcase(path))[0])
+
+
+def name_words(name):
+    """'Čapek Karel' and 'Karel Čapek' are the same author."""
+    return frozenset(re.findall(r"\w+", (name or "").casefold()))
 
 
 def meta_key(meta):
@@ -297,8 +303,9 @@ class Epub:
         return sheets
 
     def size_rules(self, index):
-        """[(selector, declarations)] of a chapter that set some width."""
-        return [rule for _, css in self.style_sheets(index) for rule in css_rules(css) if "width" in rule[1].lower()]
+        """[(selector, declarations)] of a chapter that set some width or belong to captions."""
+        return [rule for _, css in self.style_sheets(index) for rule in css_rules(css)
+                if "width" in rule[1].lower() or CAPTION.search(rule[0])]
 
     def font_rules(self, index):
         """Fonts the publisher chose for a chapter: {name: [archive members]}, [(selector, [names])]."""
@@ -411,9 +418,8 @@ def body_html(text):
         return f'<img src="{source[2]}">' if source else tag[0]
     text = re.sub(r"(?i)<image\b[^<>]*>", image, text)
     # Qt does not know the blocks of HTML 5 and would glue them to the text before them.
-    text = re.sub(r"(?i)<(?:section|figure|article|aside|header|footer|nav)\b[^<>]*(?<!/)>", r"<div>\g<0>", text)
-    text = re.sub(r"(?i)</(?:section|figure|article|aside|header|footer|nav)\s*>", r"\g<0></div>", text)
-    text = re.sub(r"(?i)(<img\b[^<>]*>)\s*((?:</(?:a|span)>)*)\s*(?=<figcaption\b)", r"\1\2<br/>", text)
+    text = re.sub(r"(?i)<(?:section|figure|figcaption|article|aside|header|footer|nav)\b[^<>]*(?<!/)>", r"<div>\g<0>", text)
+    text = re.sub(r"(?i)</(?:section|figure|figcaption|article|aside|header|footer|nav)\s*>", r"\g<0></div>", text)
     # Qt has no XHTML mode: an empty <a id="x"/> would swallow the text after it.
     return re.sub(r"<(a|span|div|p|i|b|em|strong)\b([^<>]*)/>", r"<\1\2></\1>", text)
 
@@ -1038,13 +1044,22 @@ class Catalog:
         for file_id in file_ids:
             (self.covers / f"{file_id}.jpg").unlink(missing_ok=True)
 
-    def _refresh(self, book_id):
+    def _known_authors(self):
+        """{words of the name: author} as the files themselves say, not guessed from their names."""
+        return {name_words(row[0]): row[0] for row in self.db.execute(
+            "select distinct json_extract(meta, '$.author') from files where json_extract(meta, '$.author') is not null")}
+
+    def _refresh(self, book_id, known=None):
         """Recompute a book's metadata from its files, best format first."""
         rows = self.db.execute("select * from files where book_id = ?", (book_id,)).fetchall()
         rows.sort(key=lambda r: (r["missing"], ORDER.index(r["format"])))
         metas = [json.loads(r["meta"]) for r in rows]
         merged = {f: next((m[f] for m in metas if m.get(f)), None) for f in FIELDS}
         title, author = parse_filename(pathlib.Path(rows[0]["path"]).stem)
+        if author and not (merged["title"] and merged["author"]):
+            known = self._known_authors() if known is None else known
+            if name_words(title) in known:  # "author - title" and not the other way round
+                title, author = author, known[name_words(title)]
         merged["title"] = merged["title"] or title
         merged["author"] = merged["author"] or author
         assignments = ", ".join(f"{f} = case when {f}_locked then {f} else :{f} end" if f in ("title", "author")
@@ -1125,9 +1140,21 @@ class Catalog:
                 if file_id:
                     result["changed"].add(file_id)
             self._folder_covers(pictures, cancelled, helper)
+            result["updated"] += self._guess_again()
         finally:
             helper.close()
         return result
+
+    def _guess_again(self):
+        """Names guessed from file names can be put right by authors that were read later. Returns the number of changes."""
+        names = lambda: {row[0]: tuple(row) for row in self.db.execute(
+            "select id, title, author from books where id in (select book_id from files "
+            "where json_extract(meta, '$.title') is null or json_extract(meta, '$.author') is null)")}
+        before, known = names(), self._known_authors()
+        with self.db:
+            for book_id in before:
+                self._refresh(book_id, known)
+        return len(set(names().values()) - set(before.values()))
 
     def _folder_covers(self, pictures, cancelled, helper):
         """pictures: every folder that was read -> its cover picture or None."""
@@ -1194,9 +1221,12 @@ class Catalog:
         values = (path, fmt, stat.st_size, stat.st_mtime_ns, json.dumps(meta, ensure_ascii=False), bool(cover), error, *keys)
         with self.db:
             if file_id:
-                book_id = self.db.execute("update files set path = ?, format = ?, size = ?, mtime = ?, meta = ?, cover = ?, "
+                row = self.db.execute("update files set path = ?, format = ?, size = ?, mtime = ?, meta = ?, cover = ?, "
                                           "error = ?, folder_key = ?, name_key = ?, meta_key = ?, missing = 0 "
-                                          "where id = ? returning book_id", (*values, file_id)).fetchone()[0]
+                                          "where id = ? returning book_id", (*values, file_id)).fetchone()
+                if not row:  # removed from the catalog while it was being read
+                    return
+                book_id = row[0]
             else:
                 book_id = self._find_book(fmt, *keys) or self.db.execute("insert into books default values").lastrowid
                 file_id = self.db.execute("insert into files(path, format, size, mtime, meta, cover, error, folder_key, "

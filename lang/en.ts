@@ -84,30 +84,6 @@
         <translation>Categories</translation>
     </message>
     <message>
-        <source>Knihovna
-Ctrl+F	Hledat
-F5	Načíst knihovnu
-Enter	Podrobnosti knihy
-Ctrl+Enter	Číst knihu
-Ctrl nebo Shift + klik	Vybrat více knih
-Ctrl+A	Vybrat všechny knihy
-Pravé tlačítko	Nabídka pro vybrané knihy
-Ve čtečce
-Ctrl+← a Ctrl+→	Předchozí a další část
-Ctrl++, Ctrl+−, Ctrl+0	Velikost písma</source>
-        <translation>Library
-Ctrl+F	Search
-F5	Rescan library
-Enter	Book details
-Ctrl+Enter	Read book
-Ctrl or Shift + click	Select more books
-Ctrl+A	Select all books
-Right mouse button	Menu for the selected books
-In the reader
-Ctrl+← and Ctrl+→	Previous and next section
-Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
-    </message>
-    <message>
         <source>Čeština</source>
         <translation>English</translation>
     </message>
@@ -226,6 +202,30 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
     <message>
         <source>Dočteno</source>
         <translation>Finished</translation>
+    </message>
+    <message>
+        <source>Knihovna
+Ctrl+F	Hledat
+F5	Načíst knihovnu
+Enter	Podrobnosti knihy
+Ctrl+Enter	Číst knihu
+Ctrl nebo Shift + klik	Vybrat více knih
+Ctrl+A	Vybrat všechny knihy
+Pravé tlačítko	Nabídka pro vybrané knihy
+Ve čtečce
+← a →	Předchozí a další část
+Ctrl++, Ctrl+−, Ctrl+0	Velikost písma</source>
+        <translation>Library
+Ctrl+F	Search
+F5	Rescan library
+Enter	Book details
+Ctrl+Enter	Read book
+Ctrl or Shift + click	Select more books
+Ctrl+A	Select all books
+Right mouse button	Menu for the selected books
+In the reader
+← and →	Previous and next section
+Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
     </message>
     <message>
         <source>Světlá</source>

@@ -67,7 +67,7 @@ The app uses the picture inside the book. To use your own, put `cover.jpg` or `c
 
 Open a book with **Read** in its details, with the right-click menu, or with `Ctrl+Enter`. The app remembers where you stopped, and the button then says **Continue**.
 
-- The arrows beside the text go to the previous and next section. Within a section, scroll.
+- The arrows beside the text, or the `←` and `→` keys, go to the previous and next section. Within a section, scroll.
 - **Section 5 of 16** at the bottom counts the parts of the book's file. The cover and the title page count too, so the number can differ from the chapter number.
 - The button at the top left opens the contents, where you can search chapter names.
 - **Finished** appears in the last section. It marks the book as read, offers a rating, and the book starts from the beginning next time.
@@ -87,7 +87,7 @@ The **Aa** button opens the reading settings: page color, text size, line spacin
 | `Enter` | Book details |
 | `Ctrl+Enter` | Read the book |
 | `Ctrl+A` | Select all books |
-| `Ctrl+←`, `Ctrl+→` | Previous and next section |
+| `←`, `→` | Previous and next section |
 | `Ctrl++`, `Ctrl+−`, `Ctrl+0` | Larger, smaller and default text |
 | `Ctrl` + mouse wheel | Text size |
 | `Esc` | Close the reading settings, then the book |

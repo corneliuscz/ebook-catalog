@@ -287,6 +287,24 @@ class Grouping(Base):
         self.assertEqual(book["formats"], ["epub", "mobi", "pdf", "azw3"])
         self.assertEqual((book["title"], book["author"]), ("Kniha", "Karel Čapek, Josef Čapek"))
 
+    def test_author_first_in_the_file_name(self):
+        make_pdf(self.lib / "Marcotte Ethan - Responsive Web Design.pdf", title="", author="")
+        make_pdf(self.lib / "Neznámý Někdo - Cosi.pdf", title="", author="")
+        self.scan()
+        self.assertEqual(self.books["Marcotte Ethan"]["author"], "Responsive Web Design")  # nothing to tell them apart yet
+        make_epub(self.lib / "jiná.epub", title="Jiná", authors=("Ethan Marcotte",))
+        self.assertEqual(self.scan()["updated"], 1)
+        self.assertEqual(self.books["Responsive Web Design"]["author"], "Ethan Marcotte")
+        self.assertEqual(self.books["Neznámý Někdo"]["author"], "Cosi")
+        self.assertEqual(self.scan()["updated"], 0)
+
+    def test_book_deleted_while_it_is_being_read(self):
+        make_epub(self.lib / "a.epub")
+        self.scan()
+        number = self.only()["files"][0]["id"]
+        self.cat.scan(progress=lambda done, total: self.cat.forget_files([number]), force={number})
+        self.assertEqual(self.cat.books(), [])
+
     def test_label_of_a_deleted_format_disappears(self):
         make_epub(self.lib / "a.epub")
         make_mobi(self.lib / "a.mobi")
@@ -1085,31 +1103,107 @@ class Windows(Base):
                         found.append((parts.fragment().charFormat().toImageFormat().maximumWidth().value(1000), block.text().count("text")))
                     parts += 1
                 block = block.next()
-            self.assertEqual(found, [(size if size > 1 else size * 1000, 2 if "text" in body else 0)], body)
+            (width, text), = found
+            self.assertAlmostEqual(width, size if size > 1 else size * 1000, delta=1.1, msg=body)
+            self.assertEqual(text, 2 if "text" in body else 0, body)
             reader.close()
 
-    def test_pictures_are_never_enlarged(self):
-        sizes = ('width="525" height="292"', 'width="525"', 'height="292"', 'width="100" height="56"', 'height="50"', "", 'style="width: 100%"')
-        make_epub(self.lib / "a.epub", body="".join(f'<p><img src="p.png" {size}/></p>' for size in sizes),
-                  extra=[("O/p.png", picture(width=336, height=168))])
+    def test_only_a_width_from_the_book_enlarges_a_picture(self):
+        css = """img { max-width: 100% } figure.full img { width: 100% } figure.full img.own { width: auto } .part img { width: 80% }
+            .most img { max-width: 80% } #box { width: 90% } .em img { width: 100%; max-width: 20em }"""
+        cases = {'<img src="p.png"/>': 200, '<figure><img src="p.png"/></figure>': 200, '<figure class="full"><img src="p.png"/></figure>': 1,
+                 '<figure class="full"><img class="own" src="p.png"/></figure>': 200, '<div class="part"><img src="p.png"/></div>': 0.8,
+                 '<div class="most"><img src="p.png"/></div>': 200, '<div id="box"><img src="p.png"/></div>': 200,
+                 '<div class="em"><img src="p.png"/></div>': 360, '<p><img src="p.png" style="width: 70%"/></p>': 0.7,
+                 '<p><img src="p.png" width="525" height="262"/></p>': 1, '<p><img src="p.png" width="300"/></p>': 300,
+                 '<p><img src="p.png" height="50"/></p>': 100}
+        make_epub(self.lib / "a.epub", body=f"<style>{css}</style>" + "".join(cases), extra=[("O/p.png", picture(width=200, height=100))])
         reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.resize(1100, 800)
         reader.show()
-        block, found = reader.page.document().begin(), []
-        while block.isValid():
-            line = block.layout().lineAt(0)
-            found.append((round(line.naturalTextWidth()), round(line.ascent())))
-            block = block.next()
-        for (width, height), wanted in zip(found, (336, 336, 336, 100, 100, 336, 336), strict=True):
-            self.assertAlmostEqual(width, wanted, delta=1)
-            self.assertAlmostEqual(height, wanted / 2, delta=3)
+        for letters in (68, 85):  # the pictures follow the column
+            reader.change_text(reader_width=letters)
+            qt.processEvents()
+            room = reader.page.viewport().width() - 2 * reader.page.document().documentMargin()
+            self.assertGreater(room, 500)
+            block, found = reader.page.document().begin(), []
+            while block.isValid():
+                line = block.layout().lineAt(0)
+                found.append((line.naturalTextWidth(), line.ascent()))
+                block = block.next()
+            for (width, height), (body, wanted) in zip(found, cases.items(), strict=True):
+                wanted = wanted * room if wanted <= 1 else wanted
+                self.assertAlmostEqual(width, wanted, delta=2, msg=body)
+                self.assertAlmostEqual(height, wanted / 2, delta=3, msg=body)
         reader.close()
+
+    def test_credit_and_caption_under_a_picture(self):
+        make_epub(self.lib / "a.epub", body="""<style>figure p.credit, figcaption { font-weight: bold }</style><p>Text.</p>
+            <figure><img src="p.png"/><p class="credit">USAF Photo</p><figcaption>Popisek</figcaption></figure><p>Další.</p>
+            <p><img src="p.png"/></p><p><font size="1">a</font></p><p><font size="1">b</font></p><p><font size="1">c</font></p>""",
+                  extra=[("O/p.png", picture(width=300, height=200))])
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.resize(1000, 700)
+        reader.show()
+        for letters in (68, 48, 100):
+            reader.change_text(reader_width=letters)
+            qt.processEvents()
+            blocks, block = {}, reader.page.document().begin()
+            while block.isValid():
+                blocks[block.text()] = block
+                block = block.next()
+            left = lambda name: blocks[name].blockFormat().leftMargin()
+            room = reader.page.viewport().width() - 2 * reader.page.document().documentMargin()
+            self.assertAlmostEqual(left("USAF Photo"), (room - 300) / 2, delta=2)
+            self.assertEqual((left("Popisek"), blocks["Popisek"].blockFormat().alignment()), (0, Qt.AlignmentFlag.AlignHCenter))
+            for name in ("USAF Photo", "Popisek"):
+                font = blocks[name].begin().fragment().charFormat().font()
+                self.assertTrue(font.bold() and app.QFontInfo(font).pixelSize() < 18, name)
+            self.assertNotEqual(blocks["a"].blockFormat().alignment(), Qt.AlignmentFlag.AlignHCenter)  # three: just small text
+        reader.close()
+
+    def test_arrow_keys_turn_sections(self):
+        text = "<html><body>" + "<mbp:pagebreak/>".join(f"<p>{i}</p>" for i in range(3)) + "</body></html>"
+        make_mobi(self.lib / "a.mobi", text=text.encode())
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.mobi", "mobi"), self.cat)
+        reader.show()
+        reader.activateWindow()
+        reader.page.setFocus()
+        qt.processEvents()
+        for key, chapter in ((Qt.Key.Key_Right, 1), (Qt.Key.Key_Right, 2), (Qt.Key.Key_Right, 2), (Qt.Key.Key_Left, 1)):
+            QTest.keyClick(reader.page, key)
+            self.assertEqual(reader.page.chapter, chapter)
+        reader.show_contents.click()
+        QTest.keyClick(reader.wanted, Qt.Key.Key_Left)
+        self.assertEqual(reader.page.chapter, 1)
+        reader.close()
+
+    def test_changes_wait_for_a_dialog_without_new_scans(self):
+        make_epub(self.lib / "a.epub")
+        self.scan()
+        with mock.patch.object(app, "SETTLE_MS", 10), mock.patch.object(app, "Scan", wraps=app.Scan) as scans:
+            window = self.window()
+            self.wait(lambda: scans.called and not window.thread_)
+            dialog = app.QDialog(window)
+            dialog.setModal(True)
+            dialog.show()
+            make_epub(self.lib / "b.epub", title="Nová")
+            window.scan()
+            count = len(scans.call_args_list)
+            self.wait(lambda: not window.thread_)
+            QTest.qWait(300)
+            self.assertLessEqual(len(scans.call_args_list), count + 1)  # the folder watcher may ask for one
+            self.assertEqual(len(window.books), 1)
+            dialog.close()
+            self.wait(lambda: len(window.books) == 2)
+            window.close()
 
     def test_figure_is_not_glued_to_the_text_before_it(self):
         make_epub(self.lib / "a.epub", body='<section><p>První.</p></section><section><figure class="p"><img src="p.png"/> <figcaption>Popisek</figcaption></figure>'
                   '<p>Druhý.</p></section>', extra=[("O/p.png", picture(width=90, height=120))])
         reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
         reader.show()
-        self.assertEqual(reader.page.toPlainText().split("\n"), ["První.", "\ufffc", "Popisek", "Druhý."])
+        self.assertEqual([line.strip() for line in reader.page.toPlainText().split("\n")], ["První.", "\ufffc", "Popisek", "Druhý."])
         reader.close()
 
     def test_pictures_never_stick_out_of_the_column(self):
