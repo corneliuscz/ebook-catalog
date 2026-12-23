@@ -63,9 +63,9 @@ A folder watcher starts another scan three seconds after the last change. A scan
 
 ### Reading
 
-`open_book()` returns an `Epub` or `Mobi` object. The reader needs these methods from it: `chapters`, `contents()`, `html()`, `sizes()`, `resource()`, `link()`, `font_rules()`. `Epub` also has `font()`.
+`open_book()` returns an `Epub` or `Mobi` object. The reader needs these methods from it: `chapters`, `contents()`, `html()`, `sizes()`, `resource()`, `link()`, `font_rules()`, `size_rules()`. `Epub` also has `font()`.
 
-In `app.py`, `Reader` is the window: panels, settings, moving through the book. `Page` is the text: it lays out headings, pictures, captions and line spacing. **Normalize** is done partly in `catalog.py` (text sizes, blank page notes) and partly in `Page.find_headings()`.
+In `app.py`, `Reader` is the window: panels, settings, moving through the book. `Page` is the text: it lays out headings, pictures, captions and line spacing. Of the book's own styles the reader keeps only the widths of pictures (`Reader.picture_rules()`) and, when the user asks, the fonts. **Normalize** is done partly in `catalog.py` (text sizes, blank page notes) and partly in `Page.find_headings()`.
 
 ## Rules worth keeping
 

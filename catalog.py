@@ -285,8 +285,8 @@ class Epub:
         except LookupError:
             return data.decode("utf-8", "replace")
 
-    def font_rules(self, index):
-        """Fonts the publisher chose for a chapter: {name: [archive members]}, [(selector, [names])]."""
+    def style_sheets(self, index):
+        """[(archive member, css)] of a chapter."""
         text, base = self.text(index), self.chapters[index]
         sheets = [(base, re.split("(?i)</style", part)[0]) for part in re.split(r"(?i)<style\b[^<>]*>", text)[1:]]
         for tag in re.findall(r"(?i)<link\b[^<>]*>", text):
@@ -294,8 +294,16 @@ class Epub:
             name = href and self.locate(base, href[1])
             if name and name.lower().endswith(".css"):
                 sheets.append((name, zip_read(self.zip, name, 2 * MB).decode("utf-8", "replace")))
+        return sheets
+
+    def size_rules(self, index):
+        """[(selector, declarations)] of a chapter that set some width."""
+        return [rule for _, css in self.style_sheets(index) for rule in css_rules(css) if "width" in rule[1].lower()]
+
+    def font_rules(self, index):
+        """Fonts the publisher chose for a chapter: {name: [archive members]}, [(selector, [names])]."""
         faces, rules = {}, []
-        for base, css in sheets:
+        for base, css in self.style_sheets(index):
             for selector, names, source in css_fonts(css):
                 if selector.lower() != "@font-face":
                     rules.append((selector, names))
@@ -352,15 +360,23 @@ def named_font(data, family):
     return bytes(data + padded)
 
 
-def css_fonts(css):
-    """[(selector, [font names], url)] of the rules that set a font. Everything else in the style sheet is ignored."""
+def css_rules(css):
+    """[(selector, declarations)] of a style sheet."""
     first, *rest = css.split("/*")
     found = []
     for block in (first + "".join(part.partition("*/")[2] for part in rest)).split("}"):
         head, _, body = block.rpartition("{")
-        selector = re.split("[{;]", head)[-1].strip()
+        if selector := re.split("[{;]", head)[-1].strip():
+            found.append((selector, body))
+    return found
+
+
+def css_fonts(css):
+    """[(selector, [font names], url)] of the rules that set a font. Everything else in the style sheet is ignored."""
+    found = []
+    for selector, body in css_rules(css):
         family = re.search(r"(?i)(?:^|[;\s])font-family\s*:([^;]+)", body)
-        if selector and family:
+        if family:
             names = [n.strip().strip("\"'").strip() for n in family[1].split("!")[0].split(",")]
             source = re.search(r"""(?i)url\(\s*["']?([^"')]+)""", body)
             found.append((selector, names, source and source[1].strip()))
@@ -394,6 +410,10 @@ def body_html(text):
         source = re.search(r"""(?i)href\s*=\s*(["'])(.*?)\1""", tag[0])
         return f'<img src="{source[2]}">' if source else tag[0]
     text = re.sub(r"(?i)<image\b[^<>]*>", image, text)
+    # Qt does not know the blocks of HTML 5 and would glue them to the text before them.
+    text = re.sub(r"(?i)<(?:section|figure|article|aside|header|footer|nav)\b[^<>]*(?<!/)>", r"<div>\g<0>", text)
+    text = re.sub(r"(?i)</(?:section|figure|article|aside|header|footer|nav)\s*>", r"\g<0></div>", text)
+    text = re.sub(r"(?i)(<img\b[^<>]*>)\s*((?:</(?:a|span)>)*)\s*(?=<figcaption\b)", r"\1\2<br/>", text)
     # Qt has no XHTML mode: an empty <a id="x"/> would swallow the text after it.
     return re.sub(r"<(a|span|div|p|i|b|em|strong)\b([^<>]*)/>", r"<\1\2></\1>", text)
 
@@ -536,6 +556,9 @@ class Mobi:
 
     def html(self, index, normalize=False):
         return without_blank_note(self.normal[index]) if normalize else self.chapters[index]
+
+    def size_rules(self, index):
+        return []
 
     def font_rules(self, index):
         return {}, []

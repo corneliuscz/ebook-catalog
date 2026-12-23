@@ -730,12 +730,15 @@ class Page(QTextBrowser):
         for button, x in zip(self.arrows, (2, right - 42)):
             button.setGeometry(x, (self.height() - 96) // 2, 40, 96)
 
+    def column(self):
+        """Width of the text in pixels, when the window has room for it."""
+        sample = "Příliš žluťoučký kůň úpěl ďábelské ódy a nikdo z nás nevěděl proč."
+        return QFontMetricsF(self.font()).horizontalAdvance(sample) / len(sample) * self.letters
+
     def fit(self):
         """Keep the text in a column in the middle, however wide the window is."""
-        sample = "Příliš žluťoučký kůň úpěl ďábelské ódy a nikdo z nás nevěděl proč."
-        column = QFontMetricsF(self.font()).horizontalAdvance(sample) / len(sample) * self.letters
         room = self.width() - self.verticalScrollBar().sizeHint().width()
-        side = max(0, int((room - column) / 2 - self.document().documentMargin()))
+        side = max(0, int((room - self.column()) / 2 - self.document().documentMargin()))
         if self.viewportMargins().left() != side:
             self.setViewportMargins(side, 0, side, 0)
 
@@ -838,6 +841,7 @@ class Page(QTextBrowser):
     def place_pictures(self):
         """Centre pictures that stand alone, or they would move with the edge of the column when it gets wider.
         A big one inside a paragraph gets a line of its own; many books glue the caption to its side.
+        No picture is enlarged, whatever the book says; it would only show its pixels.
         Qt narrows a wide picture but keeps the height that the book gives it, so forget that height."""
         document, found = self.document(), []
         block = document.begin()
@@ -850,11 +854,12 @@ class Page(QTextBrowser):
                 parts += 1
             block = block.next()
         for first, last, picture, alone in reversed(found):  # from the end, so that the positions stay true
-            width, height = picture.width(), picture.height()
-            if not (width and height):
-                image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(picture.name()))
-                width, height = (image.width(), image.height()) if isinstance(image, QImage) else (0, 0)
-            elif picture.hasProperty(QTextFormat.Property.ImageHeight.value):
+            image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(picture.name()))
+            width, height = (image.width(), image.height()) if isinstance(image, QImage) else (0, 0)
+            if width and (picture.width() or picture.height()):
+                wanted = min(width, picture.width() or width * picture.height() / height)
+                width, height = wanted, height * wanted / width
+                picture.setWidth(wanted)
                 picture.clearProperty(QTextFormat.Property.ImageHeight.value)
                 cursor = QTextCursor(document)
                 cursor.setPosition(first)
@@ -865,7 +870,10 @@ class Page(QTextBrowser):
                 middle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
                 middle.setTextIndent(0)
                 QTextCursor(document.findBlock(first)).mergeBlockFormat(middle)
-            elif min(width, height) >= self.BIG_PICTURE:
+            elif document.characterAt(last) == "\u2028" and not document.findBlock(first).text()[
+                    :first - document.findBlock(first).position()].strip():
+                self.own_line(first, last)  # the book itself puts it above the text
+            elif min(width, height) * min(1, picture.maximumWidth().value(self.column()) / max(1, width)) >= self.BIG_PICTURE:
                 self.own_line(first, last)
 
     def own_line(self, first, last):
@@ -945,6 +953,25 @@ def without_colors(text, fonts=True):
     fonts = fonts and r"(?i)\bfont-family(?=\s*:)|(?<=\s)face(?=\s*=)"
     text = re.sub(r"<[^<>]+>", lambda tag: re.sub(declared, "", tag[0]), text)
     return re.sub(r"<[^<>]+>", lambda tag: re.sub(fonts, "x-font", tag[0]), text) if fonts else text
+
+
+def known_selector(selector):
+    """A selector from a book, or None. One that Qt does not know would make it drop the rest of the sheet."""
+    selector = re.sub(r"(?i)(?<![\w.#-])(?:html|body)(?![\w-])", ".x-body", selector.strip())
+    selector = re.sub(r"\.x-body[\s>]+(?=\.x-body)", "", selector)
+    return selector if re.fullmatch(r"[\w\s.,#>*-]+", selector) else None
+
+
+def width_limit(declarations, em, column):
+    """(share of the column, css) for the width that a book sets, or None. em and column are in pixels."""
+    found = []
+    for number, unit in re.findall(r"(?i)(?:^|[;\s])(?:max-)?width\s*:\s*(\d*\.?\d+)(%|px|r?em|pt)", declarations):
+        if unit == "%":
+            found.append((float(number) / 100, f"{number}%"))
+        else:
+            pixels = float(number) * {"px": 1, "pt": 4 / 3}.get(unit.lower(), em)
+            found.append((pixels / column, f"{pixels:.0f}px"))
+    return min(found, default=None)
 
 
 class FontDelegate(QStyledItemDelegate):
@@ -1491,7 +1518,8 @@ class Reader(QDialog):
         normalize = self.settings.get("reader_normalize", True)
         rules = f"a {{ color: {self.look['accent']}; }}\nimg {{ max-width: 100%; }}\n"
         try:
-            text = self.book.html(chapter, normalize)
+            text = self.picture_sizes(self.book.html(chapter, normalize))
+            rules += self.picture_rules(chapter)
             if not own:
                 rules += self.publisher_rules(chapter)
         except Exception as error:
@@ -1499,16 +1527,40 @@ class Reader(QDialog):
         self.page.document().setDefaultStyleSheet(rules)
         self.page.typeset(without_colors(text, fonts=own), normalize)
 
+    # shortcut: sizes in em follow the text size only when the chapter is loaded again, reload in change_text if it bothers
+    def picture_sizes(self, text):
+        """Widths written right in the pictures. As the largest allowed width they never enlarge a small picture."""
+        def limit(tag):
+            style = re.search(r"""(?i)\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag[0])
+            found = style and width_limit(style[1] or style[2] or "", self.page.size_, self.page.column())
+            return f"{tag[0][:style.end() - 1]}; max-width: {found[1]}{tag[0][style.end() - 1:]}" if found else tag[0]
+        return re.sub(r"(?i)<img\b[^<>]*>", limit, text)
+
+    def picture_rules(self, chapter):
+        """The widths that the book gives to pictures, or to the boxes around them, as a style sheet for Qt."""
+        lines = []
+        for selectors, declarations in self.book.size_rules(chapter):
+            limit = width_limit(declarations, self.page.size_, self.page.column())
+            for selector in map(known_selector, selectors.split(",")) if limit else ():
+                last = re.split(r"[\s>]+", selector)[-1] if selector else ".x-body"
+                if last.startswith(".x-body"):
+                    continue
+                tag = re.match(r"\w*", last)[0].lower()
+                full = limit[0] >= 1
+                if tag in ("", "img"):
+                    lines.append((0 if full else 2, f"{selector} {{ max-width: {limit[1]}; }}"))
+                if tag != "img" and not full:
+                    lines.append((1, f"{selector} img {{ max-width: {limit[1]}; }}"))
+        # Of equal rules the last one wins: a small picture, then a small box, then a full width.
+        return "\n".join(line for _, line in sorted(lines, key=lambda line: line[0])) + "\n"
+
     def publisher_rules(self, chapter):
         """The font rules of the book as a style sheet for Qt, with the fonts that come inside the book loaded."""
         faces, rules = self.book.font_rules(chapter)
         lines = []
         for selector, names in rules:
             family = next(filter(None, (self.book_font(name, faces) for name in names)), None)
-            selector = re.sub(r"(?i)(?<![\w.#-])(?:html|body)(?![\w-])", ".x-body", selector)
-            selector = re.sub(r"\.x-body[\s>]+(?=\.x-body)", "", selector)
-            # One selector that Qt does not know would make it drop the rest of the sheet.
-            if family and re.fullmatch(r"[\w\s.,#>*-]+", selector):
+            if family and (selector := known_selector(selector)):
                 lines.append(f"{selector} {{ font-family: '{family}'; }}")
         return "\n".join(lines)
 
@@ -2626,6 +2678,8 @@ class Window(QMainWindow):
         self.bar.setValue(done)
 
     def scanned(self, result, error):
+        if self.closed:  # the result was already on its way
+            return
         self.thread_.wait()
         self.thread_ = None
         self.bar.hide()

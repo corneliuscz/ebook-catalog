@@ -1062,6 +1062,56 @@ class Windows(Base):
             self.assertLess(max(steps), 1.3 * reader.page.size_)
         reader.close()
 
+    def test_pictures_have_the_size_from_the_book(self):
+        css = """/* x */ .num img { width: 42%; height: auto } figure img { max-width: 100% } figure.p img { width: 30%; }
+            .seal { width: 90%; max-width: 100px } #box { width: 50% } img.all { min-width: 5%; width: 100% }
+            @media print { p::first-line, body { width: 10% } } .icon { width: 1em }"""
+        cases = {'<div class="num"><img src="p.png"/></div>': 0.42, '<figure class="p"><img src="p.png"/></figure>': 0.3,
+                 '<figure><img src="p.png"/></figure>': 1, '<p><img class="seal" src="p.png"/></p>': 100,
+                 '<div id="box"><div><img class="all" src="p.png"/></div></div>': 0.5, '<p><img class="all" src="p.png"/></p>': 1,
+                 '<p><img src="p.png" style="height:auto; width:51%"/></p>': 0.51, '<p><img src="p.png"/></p>': 1,
+                 '<p>text <img class="icon" src="p.png"/> text</p>': 18}
+        for number, (body, size) in enumerate(cases.items()):
+            path = self.lib / f"{number}.epub"
+            make_epub(path, body=f"<style>{css}</style>{body}", extra=[("O/p.png", picture(width=1200, height=1200))])
+            reader = app.Reader(None, "a", catalog.open_book(path, "epub"), self.cat)
+            reader.show()
+            qt.processEvents()
+            found, block = [], reader.page.document().begin()
+            while block.isValid():
+                parts = block.begin()
+                while not parts.atEnd():
+                    if parts.fragment().charFormat().isImageFormat():
+                        found.append((parts.fragment().charFormat().toImageFormat().maximumWidth().value(1000), block.text().count("text")))
+                    parts += 1
+                block = block.next()
+            self.assertEqual(found, [(size if size > 1 else size * 1000, 2 if "text" in body else 0)], body)
+            reader.close()
+
+    def test_pictures_are_never_enlarged(self):
+        sizes = ('width="525" height="292"', 'width="525"', 'height="292"', 'width="100" height="56"', 'height="50"', "", 'style="width: 100%"')
+        make_epub(self.lib / "a.epub", body="".join(f'<p><img src="p.png" {size}/></p>' for size in sizes),
+                  extra=[("O/p.png", picture(width=336, height=168))])
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        block, found = reader.page.document().begin(), []
+        while block.isValid():
+            line = block.layout().lineAt(0)
+            found.append((round(line.naturalTextWidth()), round(line.ascent())))
+            block = block.next()
+        for (width, height), wanted in zip(found, (336, 336, 336, 100, 100, 336, 336), strict=True):
+            self.assertAlmostEqual(width, wanted, delta=1)
+            self.assertAlmostEqual(height, wanted / 2, delta=3)
+        reader.close()
+
+    def test_figure_is_not_glued_to_the_text_before_it(self):
+        make_epub(self.lib / "a.epub", body='<section><p>První.</p></section><section><figure class="p"><img src="p.png"/> <figcaption>Popisek</figcaption></figure>'
+                  '<p>Druhý.</p></section>', extra=[("O/p.png", picture(width=90, height=120))])
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        self.assertEqual(reader.page.toPlainText().split("\n"), ["První.", "\ufffc", "Popisek", "Druhý."])
+        reader.close()
+
     def test_pictures_never_stick_out_of_the_column(self):
         image, buffer = QImage(2000, 1000, QImage.Format.Format_RGB32), QBuffer()
         image.fill(QColor("#ff0000"))
@@ -1202,6 +1252,7 @@ class Windows(Base):
         with mock.patch("sys.excepthook") as hook:
             window.close()
             window.close()
+            window.scanned({}, None)  # a result that was on its way
         hook.assert_not_called()
 
     def test_closed_windows_are_freed(self):
