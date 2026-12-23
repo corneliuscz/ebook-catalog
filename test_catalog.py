@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLabel, QPushButto
 
 import app
 import catalog
+import samples
 
 qt = QApplication([])
 
@@ -1197,6 +1198,22 @@ class Windows(Base):
             dialog.close()
             self.wait(lambda: len(window.books) == 2)
             window.close()
+
+    def test_sample_book_is_shown_whole(self):
+        samples.write(self.lib / "a.epub")
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        qt.processEvents()
+        squeeze = lambda text: "".join(text.split()).replace("\ufffc", "").casefold()
+        shown, at = squeeze(reader.page.toPlainText()), 0
+        for name, html in samples.PARTS:
+            for text in (name, *ET.fromstring(f'<x xmlns:epub="e">{html}</x>').itertext()):
+                found = shown.find(squeeze(text), at)
+                if text != "NEVIDĚT":
+                    self.assertGreaterEqual(found, 0, f"{name}: {text[:40]}")
+                    at = found + len(squeeze(text))
+        self.assertEqual(reader.page.horizontalScrollBar().maximum(), 0)
+        reader.close()
 
     def test_figure_is_not_glued_to_the_text_before_it(self):
         make_epub(self.lib / "a.epub", body='<section><p>První.</p></section><section><figure class="p"><img src="p.png"/> <figcaption>Popisek</figcaption></figure>'

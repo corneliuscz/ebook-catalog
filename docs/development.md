@@ -22,6 +22,7 @@ Requirements: Windows 10 or 11 and Python 3.14, which uv downloads.
 | `app.py` | Everything on screen |
 | `catalog.py` | Database, scanning, book formats, export. No windows. |
 | `test_catalog.py` | All tests |
+| `samples.py` | A book with every element the reader lays out, and hidden pictures of the reader before and after a change |
 | `lang/` | Translations: `.ts` is the source, `.qm` the compiled file |
 | `assets/`, `fonts/` | Icons and the bundled fonts |
 | `setup.cmd` | Installs the libraries and creates the shortcut |
