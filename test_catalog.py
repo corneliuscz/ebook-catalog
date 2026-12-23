@@ -607,12 +607,13 @@ class Windows(Base):
         show = lambda: app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
         reader = show()
         reader.show()
-        self.assertTrue(reader.spacings[1.5].isChecked())
-        reader.spacings[1.3].click()
+        choose = lambda value: reader.spacings.setCurrentIndex(reader.spacings.findData(value))
+        self.assertEqual(reader.spacings.currentText(), "1,5")
+        choose(1.3)
         height = reader.page.document().size().height()
         reader.page.verticalScrollBar().setValue(1500)
         top = reader.page.cursorForPosition(QPoint(0, 0)).position()
-        reader.spacings[1.75].click()
+        choose(1.75)
         self.assertGreater(reader.page.document().size().height(), height + 200 * 6)
         self.assertLess(abs(reader.page.cursorForPosition(QPoint(0, 0)).position() - top), 15)
         reader.kinds[1].click()
@@ -623,7 +624,7 @@ class Windows(Base):
         reader.close()
         reader = show()
         reader.show()
-        self.assertEqual((reader.page.font().family(), reader.spacing, reader.spacings[1.75].isChecked()), ("Verdana", 1.75, True))
+        self.assertEqual((reader.page.font().family(), reader.spacing, reader.spacings.currentText()), ("Verdana", 1.75, "1,75"))
         block = reader.page.document().begin()
         while block.isValid():  # the book must not override the chosen font
             self.assertFalse(block.begin().fragment().charFormat().fontFamilies())
@@ -634,6 +635,13 @@ class Windows(Base):
             reader.space_lines()
             lines = reader.page.document().begin().layout()
             self.assertAlmostEqual(lines.lineAt(2).y() - lines.lineAt(1).y(), 1.75 * 18, delta=1.1)
+        reader.change_text("reader_font", app.PUBLISHER)  # also when the book brings a font unlike the one of the theme
+        for value in (1.5, 2.25):
+            choose(value)
+            reader.page.setHtml("<p style=\"font-family: Arial\">" + "slovo " * 300 + "</p>")
+            reader.space_lines()
+            lines = reader.page.document().begin().layout()
+            self.assertAlmostEqual(lines.lineAt(2).y() - lines.lineAt(1).y(), value * 18, delta=1.1)
         reader.close()
 
     def test_finishing_a_book(self):
@@ -735,9 +743,154 @@ class Windows(Base):
         self.assertGreater(detail.description.height(), 2 * short)
         detail.more.click()
         self.assertEqual(detail.description.height(), short)
-        detail.notes.setPlainText("a\nb\nc")
+        detail.notes.setPlainText("a\nb\nc\nd\ne")
         self.assertGreater(detail.notes.height(), empty * 1.5)
         detail.close()
+
+    def test_dialogs_follow_the_order_on_screen(self):
+        make_epub(self.lib / "a.epub", description="Dlouhý popis knihy. " * 80)
+        window = self.window()
+        detail = app.Detail(window, window.books[0])
+        detail.show()
+        qt.processEvents()
+        chain, widget = [], detail.status
+        while widget is not detail.notes:
+            chain.append(widget)
+            widget = widget.nextInFocusChain()
+        self.assertEqual([w for w in chain if w in (detail.status, *detail.stars, detail.description, detail.more)],
+                         [detail.status, *detail.stars, detail.description, detail.more])
+        height = detail.height()
+        detail.edit_names(True)
+        qt.processEvents()
+        self.assertLess(detail.height(), height + 30)  # the fields replace the heading, they do not come on top of it
+        detail.close()
+
+    def test_theme_changes_at_once_and_cancel_takes_it_back(self):
+        make_epub(self.lib / "a.epub")
+        self.addCleanup(lambda: app.apply_theme("light"))
+        self.cat.set("theme", "light")
+        window = self.window()
+        scans = []
+        window.scan = lambda *a: scans.append(a)
+        for close, after in (("reject", app.LIGHT), ("save", app.DARK)):
+            def use():
+                dialog = next(w for w in qt.topLevelWidgets() if isinstance(w, app.Settings) and w.isVisible())
+                dialog.theme.setCurrentIndex(dialog.theme.findData("dark"))
+                self.assertEqual(app.colors, app.DARK)
+                self.assertEqual(dialog.colors["background"][1].text(), app.DARK["grid"])
+                getattr(dialog, close)()
+            QTimer.singleShot(50, use)
+            window.settings()
+            self.assertEqual(app.colors, after)
+        self.assertEqual((window.catalog.get("theme"), scans), ("dark", []))
+
+    def test_card_is_filled_around_a_narrow_cover(self):
+        picture = QImage(100, 300, QImage.Format.Format_RGB32)
+        picture.fill(QColor("#c02020"))
+        picture.save(str(self.data / "narrow.png"))
+        app.QPixmapCache.clear()
+        card = app.card_cover({"cover": str(self.data / "narrow.png"), "cover_key": "narrow"}, app.QSize(172, 226)).toImage()
+        self.assertEqual(card.size().toTuple(), (172, 226))
+        side = card.pixelColor(5, 113)
+        self.assertGreater(side.red(), 2 * side.green())
+        self.assertEqual(card.pixelColor(0, 0).alpha(), 0)  # the corner of the card stays round
+
+    def test_cards_keep_their_distance_in_any_width(self):
+        for name in "abcdefgh":
+            make_epub(self.lib / f"{name}.epub", title=name)
+        window = self.window()
+        for width in (900, 1000, 1090, 1300):
+            window.resize(width, 600)
+            qt.processEvents()
+            lefts = sorted({window.grid.visualRect(window.model.index(row, 0)).left() for row in range(8)})
+            self.assertEqual({b - a for a, b in zip(lefts, lefts[1:])}, {190}, width)
+            free = window.grid.viewport().width() - lefts[-1] - 190
+            self.assertTrue(len(lefts) == 8 or free < 200, (width, free))  # another card would not fit
+
+    def test_open_button_answers_at_once(self):
+        make_pdf(self.lib / "a.pdf")
+        window = self.window()
+        detail = app.Detail(window, window.books[0])
+        before = detail.opener.text()
+        with mock.patch("app.QDesktopServices.openUrl", return_value=True):
+            detail.opener.click()
+        self.assertEqual((detail.opener.text(), detail.opener.isEnabled()), ("Otevírám…", False))
+        self.wait(detail.opener.isEnabled)
+        self.assertEqual(detail.opener.text(), before)
+
+    def test_small_picture_stays_in_the_middle(self):
+        make_epub(self.lib / "a.epub", body='<p align="justify"><img src="img/cover.png"/></p><p>text</p>')
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        blocks = [reader.page.document().begin(), reader.page.document().begin().next()]
+        self.assertEqual([bool(b.blockFormat().alignment() & Qt.AlignmentFlag.AlignHCenter) for b in blocks], [True, False])
+        heights = {reader.fonts.view().sizeHintForRow(row) for row in range(reader.fonts.count())}
+        self.assertEqual(len(heights), 1)  # or the list of fonts hops under the mouse
+        reader.close()
+
+    def test_caption_goes_under_a_big_picture_and_symbols_stay_in_the_line(self):
+        image, buffer = QImage(300, 200, QImage.Format.Format_RGB32), QBuffer()
+        image.fill(QColor("#ff0000"))
+        image.save(buffer, "PNG")
+        big = '<img src="big.png"/>'
+        body = (f'<p align="justify">{big}<b>Foto</b><br/>popisek</p><p>před <br/>{big} po</p>'
+                '<p>znak <img src="big.png" width="20" height="13"/> v textu</p>' f"<p>{big}<br/>dole</p>")
+        make_epub(self.lib / "a.epub", body=body, extra=[("O/big.png", bytes(buffer.data()))])
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        self.assertEqual([line.strip() for line in reader.page.document().toRawText().split("\u2029")],
+                         ["\ufffc", "Foto\u2028popisek", "před", "\ufffc", "po", "znak \ufffc v textu", "\ufffc", "dole"])
+        reader.close()
+
+    def test_small_caption_has_even_lines_and_ends_before_the_heading(self):
+        image, buffer = QImage(300, 200, QImage.Format.Format_RGB32), QBuffer()
+        image.save(buffer, "PNG")
+        body = ('<p align="justify"><img src="big.png"/><font size="1">Foto</font><br/><font size="1">' + "slovo " * 40 +
+                "</font><br/><b> Nadpis</b></p><p>text</p>")
+        make_epub(self.lib / "a.epub", body=body, extra=[("O/big.png", bytes(buffer.data()))])
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        caption = reader.page.document().begin().next()
+        self.assertEqual((caption.next().text(), caption.blockFormat().bottomMargin()), ("Nadpis", reader.AFTER_CAPTION))
+        for steps in (0, 6):
+            reader.zoom(steps)
+            lines = [caption.layout().lineAt(n).y() for n in range(caption.layout().lineCount())]
+            steps = [b - a for a, b in zip(lines, lines[1:])]
+            self.assertGreater(len(steps), 1)
+            self.assertLessEqual(max(steps) - min(steps), 1)
+            self.assertLess(max(steps), 1.3 * reader.size_)
+        reader.close()
+
+    def test_pictures_never_stick_out_of_the_column(self):
+        image, buffer = QImage(2000, 1000, QImage.Format.Format_RGB32), QBuffer()
+        image.fill(QColor("#ff0000"))
+        image.save(buffer, "PNG")
+        for number, size in enumerate(("", 'width="2000" height="1000"')):
+            make_epub(self.lib / f"{number}.epub", body=f'<img src="big.png" {size}/>', extra=[("O/big.png", bytes(buffer.data()))])
+            reader = app.Reader(None, "a", catalog.open_book(self.lib / f"{number}.epub", "epub"), self.cat)
+            reader.show()
+            for steps in (0, 2, -4):
+                reader.zoom(steps)
+                qt.processEvents()
+                self.assertEqual(reader.page.horizontalScrollBar().maximum(), 0)
+            page = reader.page.viewport().grab().toImage()
+            red = lambda x, y: page.pixelColor(x, y).getRgb()[:3] == (255, 0, 0)
+            x, y = page.width() // 2, 100
+            wide = sum(red(i, y) for i in range(page.width()))
+            left = next(i for i in range(page.width()) if red(i, y))
+            self.assertAlmostEqual(left + wide / 2, page.width() / 2, delta=2)
+            high = sum(red(x, i) for i in range(page.height()))
+            self.assertAlmostEqual(wide / high, 2, delta=0.05)
+            reader.close()
+
+    def test_all_formats_fit_without_scrolling(self):
+        make_epub(self.lib / "a.epub")
+        make_pdf(self.lib / "b.pdf")
+        window = self.window()
+        window.resize(900, 600)
+        qt.processEvents()
+        self.assertEqual(window.formats.count(), 3)
+        self.assertEqual(window.formats.verticalScrollBar().maximum(), 0)
 
     def test_reader_text_size_is_remembered(self):
         make_epub(self.lib / "a.epub")
