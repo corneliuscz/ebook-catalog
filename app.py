@@ -16,7 +16,7 @@ import traceback
 import unicodedata
 
 from PySide6.QtCore import (QT_TR_NOOP, QAbstractTableModel, QCollator, QItemSelectionModel, QFile, QFileSystemWatcher,
-                            QLibraryInfo, QLocale, QLockFile, QModelIndex,
+                            QLibraryInfo, QLocale, QLockFile, QMargins, QModelIndex,
                             QEasingCurve, QEvent, QPoint, QPropertyAnimation, QSignalBlocker, QRect, QRectF, QSize, Qt, QThread, QTimer, QTranslator, QUrl,
                             QVariantAnimation, Signal)
 from PySide6.QtGui import (QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QFontInfo,
@@ -730,6 +730,13 @@ class Grid(QListView):
 class Page(QTextBrowser):
     """Shows book text. Images come from the open book only, never from disk or the network."""
     zoomed = Signal(int)
+    leafed = Signal(int)  # the user wants the next or the previous page
+    moved = Signal()  # another page is shown
+    paged = False  # whole pages instead of scrolling
+    pages = None  # (top, bottom) of each in the document, once they are counted
+    marks = ()  # where in the text each page begins
+    index = mark = 0  # the shown page and the place in the text that must stay on it
+    PAGE_MARGIN = 20  # pixels above and under a page
     book = None
     chapter = 0
     turned = 0  # touchpads send many small steps
@@ -747,7 +754,17 @@ class Page(QTextBrowser):
     look = colors
     credits = ()  # (cursor, width of the picture, its limit) of the short lines at the left edge of a picture
 
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.later = QTimer(self, singleShot=True, interval=150)  # the window is still changing its size
+        self.later.timeout.connect(lambda: self.pages or self.scroll_to(self.mark))
+        self.verticalScrollBar().rangeChanged.connect(lambda: self.pages and self.show_page(self.index, self.mark))
+        self.verticalScrollBar().valueChanged.connect(self.keep_page)
+
     def resizeEvent(self, event):
+        self.pages = None
+        if self.paged and self.isVisible():
+            self.later.start()
         self.fit()  # first, because Qt breaks the lines for the width it finds here
         super().resizeEvent(event)
         right = self.width() - self.verticalScrollBar().sizeHint().width()
@@ -763,8 +780,9 @@ class Page(QTextBrowser):
         """Keep the text in a column in the middle, however wide the window is."""
         room = self.width() - self.verticalScrollBar().sizeHint().width()
         side = max(0, int((room - self.column()) / 2 - self.document().documentMargin()))
-        if self.viewportMargins().left() != side:
-            self.setViewportMargins(side, 0, side, 0)
+        edge = self.PAGE_MARGIN if self.paged else 0
+        if self.viewportMargins() != QMargins(side, edge, side, edge):
+            self.setViewportMargins(side, edge, side, edge)
         room -= 2 * (side + self.document().documentMargin())
         for cursor, width, limit in self.credits:
             edge = max(0, int((room - min(width, limit.value(room))) / 2))
@@ -775,23 +793,202 @@ class Page(QTextBrowser):
                 look.setLeftMargin(edge)
                 cursor.mergeBlockFormat(look)
 
+    def fit_pictures(self):
+        """A picture taller than a page gets as small as the page, with room for its caption."""
+        document, layout = self.document(), self.document().documentLayout()
+        room, most = self.viewport().width() - 2 * document.documentMargin(), {}
+        if self.pictures is None:
+            self.pictures, block = [], document.begin()
+            while block.isValid():
+                parts = block.begin() if "\ufffc" in block.text() else None
+                while parts and not parts.atEnd():
+                    look = parts.fragment().charFormat()
+                    image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(look.toImageFormat().name())) \
+                        if look.isImageFormat() else None
+                    cursor = QTextCursor(document)
+                    cursor.setPosition(parts.fragment().position())
+                    if isinstance(image, QImage) and image.width() and not cursor.currentTable():
+                        cursor.setPosition(cursor.position() + 1, QTextCursor.MoveMode.KeepAnchor)
+                        self.pictures.append((cursor, image.width(), image.height(), look.toImageFormat()))
+                    parts += 1
+                block = block.next()
+        captions = {cursor.blockNumber() for cursor in self.captions}
+        changes = QTextCursor(document)
+        layout.documentSize()  # as in fit
+        changes.beginEditBlock()
+        for cursor, width, height, look in self.pictures:
+            under = 5 * self.size_ if cursor.blockNumber() + 1 in captions else 0
+            widest = (self.viewport().height() - under - self.size_) * width / height
+            limit = look.maximumWidth()
+            if min(look.width() or width, limit.value(room)) > widest:
+                limit = QTextLength(QTextLength.Type.FixedLength, max(1, int(widest)))
+            most[cursor.blockNumber()] = limit
+            shown = cursor.charFormat().toImageFormat()
+            if shown.maximumWidth() != limit:
+                shown.setMaximumWidth(limit)
+                cursor.setCharFormat(shown)
+        changes.endEditBlock()
+        self.credits = [(cursor, width, most.get(cursor.blockNumber() - 1, limit)) for cursor, width, limit in self.credits]
+        self.fit()
+
+    def paginate(self):
+        """Cut the text into pages between lines. A heading stays with its text, a picture with its caption, a small box
+        whole, and no page begins or ends with a single line of a paragraph."""
+        self.fit_pictures()
+        document, layout, height = self.document(), self.document().documentLayout(), self.viewport().height()
+        layout.documentSize()  # Qt lays out a long text bit by bit
+        captions = {cursor.blockNumber() for cursor in self.captions}
+        joined = {cursor.blockNumber() for cursor in self.headings} | {number - 1 for number in captions}
+        solid = set()  # tops of pictures
+        found, block = [], document.begin()  # (top, bottom, whether the next one belongs to it, position in the text)
+        while block.isValid():
+            lines, count = block.layout(), block.layout().lineCount()
+            if block.text().strip() or block.blockFormat().hasProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth.value):
+                y = layout.blockBoundingRect(block).top() - lines.boundingRect().top()
+                keep = block.blockNumber() in joined or block.blockFormat().headingLevel()
+                for i in range(count):
+                    line = lines.lineAt(i)
+                    if line.height() < 1:
+                        continue  # a picture too thin to be seen
+                    if "\ufffc" in block.text()[line.textStart():line.textStart() + line.textLength()]:
+                        solid.add(y + line.y())
+                    found.append((y + line.y(), y + line.y() + line.height(), bool(keep or count > 1 and i in (0, count - 2)),
+                                  block.position() + line.textStart()))
+            block = block.next()
+        frames, whole, places = document.rootFrame().childFrames(), [], [line[3] for line in found]
+        for frame in frames:
+            frames.extend(frame.childFrames())
+            inside = range(bisect.bisect_left(places, frame.firstPosition()), bisect.bisect_right(places, frame.lastPosition()))
+            if not isinstance(frame, QTextTable) or not inside:  # pictures are frames too
+                continue
+            space = frame.cellAt(0, 0).format().toTableCellFormat()  # frameBoundingRect is wrong by it
+            upper, lower = min(inside, key=lambda i: found[i][0]), max(inside, key=lambda i: found[i][1])
+            found[upper] = found[upper][0] - space.topPadding() - space.topBorder(), *found[upper][1:]
+            found[lower] = found[lower][0], found[lower][1] + space.bottomPadding() + space.bottomBorder(), *found[lower][2:]
+            if found[lower][1] - found[upper][0] < height / 2:
+                whole.append((found[upper][0], found[lower][1], False, frame.firstPosition()))
+        rows = []  # what lies side by side is one row: [top, bottom, keep, its lines]
+        for top, bottom, keep, position in sorted(found + whole):
+            if rows and top < rows[-1][1] - min(bottom - top, rows[-1][1] - rows[-1][0]) / 2:  # lines close together overlap a little
+                rows[-1] = [rows[-1][0], max(bottom, rows[-1][1]), keep, rows[-1][3]]
+                rows[-1][3].append((top, bottom, position))
+            else:
+                rows.append([top, bottom, keep, [(top, bottom, position)]])
+
+        def cut(i):
+            """Between a row and the one above it."""
+            return rows[i][0] if not i or rows[i][0] in solid or rows[i - 1][1] < rows[i][0] else (rows[i - 1][1] + rows[i][0]) / 2
+        pages, first, self.marks = [], 0, []
+        while first < len(rows):
+            top, bottom, keep, lines = rows[first]
+            start = cut(first)
+            self.marks.append(next((position for y, _, position in lines if y >= top), lines[-1][2]))
+            if bottom - start > height + 1:  # a long table; what did not fit whole comes again on the next page
+                pages.append((start, start + height))
+                rest = min((y for y, end, _ in lines if end > start + height and y > start + 1), default=start + height)
+                rows[first] = [min(rest, start + height), bottom, keep, lines]
+                if first:
+                    rows[first - 1][1] = min(rows[first - 1][1], rows[first][0])
+                continue
+            after = first + 1
+            while after < len(rows) and rows[after][1] - start <= height:
+                after += 1
+            turn = after
+            while after < len(rows) and turn - 1 > first and rows[turn - 1][2]:
+                turn -= 1
+            if turn - 1 == first and rows[first][2]:
+                turn = after  # all of it belongs together, so cut where the page ends
+            pages.append((start, min(rows[turn - 1][1], cut(turn)) if turn < len(rows) else rows[turn - 1][1]))
+            first = turn
+        following = [top for top, _ in pages[1:]] + [math.inf]
+        self.pages = [(int(top), int(after) if bottom <= after < bottom + 1 else math.ceil(bottom))  # not a pixel of the next one
+                      for (top, bottom), after in zip(pages, following)] or [(0, height)]
+        self.marks = self.marks or [0]
+
+    def show_page(self, index, mark=None):
+        self.index = min(max(index, 0), len(self.pages) - 1)
+        self.mark = self.marks[self.index] if mark is None else mark
+        bar, pages, self.pages = self.verticalScrollBar(), self.pages, None  # the bar must not call this again
+        bar.setMaximum(pages[-1][0])  # the last page needs not be full
+        bar.setValue(pages[self.index][0])
+        self.pages = pages
+        self.viewport().update()
+        self.moved.emit()
+
+    def show_place(self, y, mark=None):
+        """The page with this height in the document."""
+        index = max(0, bisect.bisect_right(self.pages, (y, math.inf)) - 1)
+        self.show_page(index + (y >= self.pages[index][1]), mark)
+
+    def keep_page(self, y):
+        """Qt moved the text itself, after a link chosen by Tab or a selection pulled over the edge."""
+        if self.pages and y != self.pages[self.index][0]:
+            down = y > self.pages[self.index][0]
+            self.show_place(y + self.viewport().height() - 1 if down else y)
+
+    def show_anchor(self, name):
+        if self.paged:
+            self.paginate()
+            pages, self.pages = self.pages, None
+            self.verticalScrollBar().setMaximum(pages[-1][0])
+        self.scrollToAnchor(name)
+        if self.paged:
+            self.pages = pages
+            self.show_place(self.verticalScrollBar().value() + self.size_ // 2)
+
+    def leaf(self, step):
+        """Turn a page. False when there is none in this part of the book."""
+        if not self.pages:
+            self.scroll_to(self.mark)
+        if not 0 <= self.index + step < len(self.pages):
+            return False
+        self.show_page(self.index + step)
+        return True
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.pages:  # the beginning of the next page
+            top, bottom = self.pages[self.index]
+            QPainter(self.viewport()).fillRect(self.viewport().rect().adjusted(0, bottom - top, 0, 0), QColor(self.look["page"]))
+
+    def keyPressEvent(self, event):
+        key, back = event.key(), event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        if not self.paged or event.modifiers() & ~Qt.KeyboardModifier.ShiftModifier & ~Qt.KeyboardModifier.KeypadModifier:
+            super().keyPressEvent(event)
+        elif key in (Qt.Key.Key_PageDown, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_Up, Qt.Key.Key_Space):
+            self.leafed.emit(-1 if key in (Qt.Key.Key_PageUp, Qt.Key.Key_Up) or key == Qt.Key.Key_Space and back else 1)
+        elif key in (Qt.Key.Key_Home, Qt.Key.Key_End) and self.pages:
+            self.show_page(0 if key == Qt.Key.Key_Home else len(self.pages) - 1)
+        else:
+            super().keyPressEvent(event)
+
+    def mousePressEvent(self, event):
+        if not self.pages or event.position().y() < self.pages[self.index][1] - self.pages[self.index][0]:
+            super().mousePressEvent(event)  # else on a link of the next page, which is not seen
+
     def scroll_to(self, position, above=0):
-        """Show the line with this position at the top, or so many pixels under it."""
+        """Show the line with this position at the top, or so many pixels under it, or the page with it."""
         bar, cursor = self.verticalScrollBar(), QTextCursor(self.document())
-        cursor.setPosition(position)
+        cursor.setPosition(min(position, self.document().characterCount() - 1))
+        if self.paged:
+            if not self.pages:
+                self.paginate()
+            self.show_place(bar.value() + self.cursorRect(cursor).center().y(), position)
+            return
         y = bar.value() + self.cursorRect(cursor).top() - above
         if y > bar.maximum():  # Qt lays out a long text bit by bit and the bar still ends where it got
             bar.setMaximum(int(self.document().documentLayout().documentSize().height()) - self.viewport().height())
         bar.setValue(y)
 
     def wheelEvent(self, event):
-        if event.modifiers() != Qt.KeyboardModifier.ControlModifier:
+        zoom = event.modifiers() == Qt.KeyboardModifier.ControlModifier
+        if not zoom and not self.paged:
             super().wheelEvent(event)
             return
         self.turned += event.angleDelta().y()
         if steps := int(self.turned / 120):
             self.turned -= steps * 120
-            self.zoomed.emit(steps)
+            self.zoomed.emit(steps) if zoom else self.leafed.emit(-1 if steps > 0 else 1)
 
     def loadResource(self, kind, url):
         if self.book and kind == QTextDocument.ResourceType.ImageResource.value:
@@ -803,7 +1000,7 @@ class Page(QTextBrowser):
         return b""
 
     def typeset(self, text, normalize, styled):
-        self.captions, self.headings, self.credits = [], [], []
+        self.captions, self.headings, self.credits, self.pages, self.pictures = [], [], [], None, None
         self.setHtml(text)
         changes = QTextCursor(self.document())
         changes.beginEditBlock()  # all at once, or Qt would lay out the whole text after each of them
@@ -963,6 +1160,7 @@ class Page(QTextBrowser):
                                   QTextBlockFormat.LineHeightTypes.LineDistanceHeight.value)
             cursor.mergeBlockFormat(spacing)
 
+        self.pages = None
         document, base = self.document(), self.font()
         cursor = QTextCursor(document)
         cursor.beginEditBlock()
@@ -1062,6 +1260,9 @@ class Page(QTextBrowser):
                 width, height = wanted, height * wanted / width
                 picture.setWidth(wanted)
                 picture.clearProperty(QTextFormat.Property.ImageHeight.value)
+            elif not width and picture.width() and not picture.height():
+                picture.setHeight(16)  # the file is missing and Qt would make the place for it endlessly high
+            if given or exact:
                 cursor = QTextCursor(document)
                 cursor.setPosition(first)
                 cursor.setPosition(last, QTextCursor.MoveMode.KeepAnchor)
@@ -1360,6 +1561,8 @@ class Reader(QDialog):
         self.page = Page(accessibleName=title)
         self.page.book = book
         self.page.zoomed.connect(self.zoom)
+        self.page.leafed.connect(self.step)
+        self.page.moved.connect(self.show_position)
         self.page.setOpenLinks(False)
         self.page.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.page.document().setDocumentMargin(48)
@@ -1368,11 +1571,11 @@ class Reader(QDialog):
         self.forward = icon_button("right", tr("Další část"), "flat")
         for button, keys, step in ((self.back, "Ctrl+Left", -1), (self.forward, "Ctrl+Right", 1)):
             button.setParent(self.page)
-            button.clicked.connect(lambda _=False, step=step: self.go(self.page.chapter + step))
+            button.clicked.connect(lambda _=False, step=step: self.step(step))
             QShortcut(QKeySequence(keys), reading, lambda step=step: self.go(self.page.chapter + step))
         self.page.arrows = self.back, self.forward
         for keys, step in (("Left", -1), ("Right", 1)):  # only in the text: sliders and the contents need these keys
-            QShortcut(QKeySequence(keys), self.page, lambda step=step: self.go(self.page.chapter + step),
+            QShortcut(QKeySequence(keys), self.page, lambda step=step: self.step(step),
                       context=Qt.ShortcutContext.WidgetShortcut)
         for keys, step in (("Ctrl+-", -1), ("Ctrl++", 1), ("Ctrl+=", 1)):
             QShortcut(QKeySequence(keys), reading, lambda step=step: self.zoom(step))
@@ -1449,6 +1652,8 @@ class Reader(QDialog):
         if self.place:
             self.page.scroll_to(min(self.place[1], self.page.document().characterCount() - 1))
             self.place = None
+        elif self.page.paged:
+            self.page.scroll_to(self.page.mark)
 
     def finish(self):
         if self.save(status="read"):
@@ -1537,7 +1742,8 @@ class Reader(QDialog):
         if self.end:
             self.settings.set_place(self.file_id, 0, 0)  # a finished book starts from the beginning next time
         elif self.file_id and not self.place:
-            position = self.page.cursorForPosition(QPoint(0, 0)).position()
+            page = self.page
+            position = page.marks[page.index] if page.pages else page.cursorForPosition(QPoint(0, 0)).position()
             self.settings.set_place(self.file_id, self.page.chapter, position, self.progress(position))
 
     def progress(self, position):
@@ -1895,6 +2101,16 @@ class Reader(QDialog):
         column.addLayout(row)
 
         column.addSpacing(8)
+        column.addWidget(label(tr("Pohyb v knize"), muted=True))
+        self.ways, row = {}, QHBoxLayout()
+        row.setSpacing(0)
+        for paged, name, style in ((False, tr("Posouvat"), "left"), (True, tr("Listovat stránky"), "right")):
+            button = self.ways[paged] = QPushButton(name, objectName=style, checkable=True)
+            button.clicked.connect(lambda _=False, paged=paged: self.change_text(reader_paged=paged))
+            row.addWidget(button, 1)
+        column.addLayout(row)
+
+        column.addSpacing(8)
         self.normalize = QCheckBox(tr("Normalizovat"))
         self.normalize.clicked.connect(lambda on: self.change_text(reader_normalize=on))
         column.addWidget(self.normalize)
@@ -1905,7 +2121,7 @@ class Reader(QDialog):
         column.addSpacing(12)
         reset, close = QPushButton(tr("Výchozí nastavení"), objectName="link"), QPushButton(tr("Hotovo"), objectName="primary")
         reset.clicked.connect(lambda: self.change_text(reader_page=None, reader_size=self.SIZE, reader_spacing=Page.SPACING,
-                                                       reader_width=Page.LINE, reader_font=None, reader_align=None,
+                                                       reader_width=Page.LINE, reader_font=None, reader_align=None, reader_paged=False,
                                                        reader_normalize=True))
         close.clicked.connect(lambda: self.show_panel.setChecked(False))
         row = QHBoxLayout()
@@ -1985,9 +2201,9 @@ class Reader(QDialog):
     def keep_line(self, action):
         """Do something that moves the text and come back to the same line."""
         bar = self.page.verticalScrollBar()
-        top = self.page.cursorForPosition(QPoint(0, 0)).position() if bar.value() else 0
+        top = self.page.mark if self.page.paged else self.page.cursorForPosition(QPoint(0, 0)).position() if bar.value() else 0
         action()
-        if top:
+        if top or self.page.paged and self.isVisible():
             self.page.scroll_to(top)
 
     def change_text(self, **values):
@@ -1997,7 +2213,7 @@ class Reader(QDialog):
             if "reader_page" in values:
                 self.recolor(load=False)
             self.show_text()
-            if values.keys() & {"reader_font", "reader_page", "reader_align", "reader_normalize", "reader_size"} or (
+            if values.keys() & {"reader_paged", "reader_font", "reader_page", "reader_align", "reader_normalize", "reader_size"} or (
                     "reader_width" in values and not self.settings.get("reader_normalize", True)):  # sizes and margins are in pixels
                 self.load()
         self.keep_line(change)
@@ -2008,6 +2224,16 @@ class Reader(QDialog):
         family = f'font-family: "{font}";' if font and font != PUBLISHER else ""
         self.page.setStyleSheet(f"QTextBrowser {{ font-size: {size}px; {family} }}")
         self.page.letters = self.settings.get("reader_width", Page.LINE)
+        self.page.paged = paged = self.settings.get("reader_paged", False)
+        self.page.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff if paged else Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        for on, button in self.ways.items():
+            button.setChecked(on == paged)
+        for button, name in ((self.back, tr("Předchozí stránka") if paged else tr("Předchozí část")),
+                             (self.forward, tr("Další stránka") if paged else tr("Další část"))):
+            button.setToolTip(name)
+            button.setAccessibleName(name)
+        self.show_position()
         self.page.fit()
         spacing = self.settings.get("reader_spacing", Page.SPACING)
         self.page.spacing = spacing if spacing in Page.SPACINGS else Page.SPACING
@@ -2122,19 +2348,36 @@ class Reader(QDialog):
         found = found or (name if QFontDatabase.hasFamily(name) else None)
         return found if found and not re.search(r"['\"\\{};]", found) else None
 
-    def go(self, chapter, anchor=""):
+    def step(self, step):
+        """To the next page, or section when the text scrolls."""
+        if not self.page.paged:
+            self.go(self.page.chapter + step)
+        elif not self.page.leaf(step):
+            self.go(self.page.chapter + step, end=step < 0)
+
+    def show_position(self):
+        chapter, count, page = self.page.chapter, len(self.book.chapters), self.page
+        text = tr("Část {} z {}").format(chapter + 1, count)
+        if page.pages:
+            text += " · " + tr("stránka {} z {}").format(page.index + 1, len(page.pages))
+        self.position.setText(text)
+        self.back.setEnabled(chapter > 0 or bool(page.pages) and page.index > 0)
+        self.forward.setEnabled(chapter + 1 < count or bool(page.pages) and page.index + 1 < len(page.pages))
+
+    def go(self, chapter, anchor="", end=False):
         if not 0 <= chapter < len(self.book.chapters):
             return
         self.place = None
         self.page.chapter = chapter
         self.load()
-        self.position.setText(tr("Část {} z {}").format(chapter + 1, len(self.book.chapters)))
-        self.back.setEnabled(chapter > 0)
-        last = chapter + 1 == len(self.book.chapters)
-        self.forward.setEnabled(not last)
-        self.done_reading.setVisible(last and bool(self.entry))
+        self.page.mark = 0
+        self.show_position()
+        self.done_reading.setVisible(chapter + 1 == len(self.book.chapters) and bool(self.entry))
         if anchor:
-            self.page.scrollToAnchor(anchor)
+            self.page.show_anchor(anchor)
+        elif self.page.paged and self.isVisible():
+            self.page.paginate()
+            self.page.show_page(len(self.page.pages) - 1 if end else 0)
         current = [i for i, entry in enumerate(self.entries) if entry[1] <= chapter]
         if current:
             self.contents.setCurrentItem(self.items[next((i for i in current if self.entries[i][1:3] == (chapter, anchor)), current[-1])])

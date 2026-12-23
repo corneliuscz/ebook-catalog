@@ -368,6 +368,18 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>Both edges straight</translation>
     </message>
     <message>
+        <source>Pohyb v knize</source>
+        <translation>Moving through the book</translation>
+    </message>
+    <message>
+        <source>Posouvat</source>
+        <translation>Scroll</translation>
+    </message>
+    <message>
+        <source>Listovat stránky</source>
+        <translation>Turn pages</translation>
+    </message>
+    <message>
         <source>Normalizovat</source>
         <translation>Normalize</translation>
     </message>
@@ -380,8 +392,20 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>Done</translation>
     </message>
     <message>
+        <source>Předchozí stránka</source>
+        <translation>Previous page</translation>
+    </message>
+    <message>
+        <source>Další stránka</source>
+        <translation>Next page</translation>
+    </message>
+    <message>
         <source>Část {} z {}</source>
         <translation>Section {} of {}</translation>
+    </message>
+    <message>
+        <source>stránka {} z {}</source>
+        <translation>page {} of {}</translation>
     </message>
     <message>
         <source>Text poznámky</source>

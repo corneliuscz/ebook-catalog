@@ -1595,6 +1595,79 @@ class Windows(Base):
         self.assertEqual((reader.search.isVisible(), reader.isVisible(), reader.page.extraSelections()), (False, True, []))
         reader.close()
 
+    def test_pages(self):
+        words = "Loď se pomalu blížila k ostrovu a nad mořem visela mlha. " * 6
+        parts = ["<h1>Úvod</h1>" + "".join(f"<h3>Nadpis {i}</h3><p>{words}</p><p>{words}</p>" for i in range(12)) + '<p id="end">Konec</p>',
+                 '<p><img src="img/cover.png" width="560" height="9"/></p><p>Text</p><p><img src="none.png" width="1"/></p><p>Za</p>',
+                 "<table><tr><td>" + "<p>Řádek</p>" * 90 + "</td><td>Vedle</td></tr></table><p>Pod</p>"]
+        make_epub(self.lib / "a.epub")
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        book.chapters *= 3
+        book.html = lambda index, normalize=True: parts[index]
+        self.cat.set("reader_paged", True)
+        reader = app.Reader(None, "a", book, self.cat)
+        page, bar = reader.page, reader.page.verticalScrollBar()
+        reader.resize(700, 600)
+        reader.show()
+        reader.activateWindow()
+        page.setFocus()
+        qt.processEvents()
+
+        def lines():
+            """(block, top, bottom) of all lines in the document."""
+            layout, block = page.document().documentLayout(), page.document().begin()
+            while block.isValid():
+                for i in range(block.layout().lineCount()):
+                    line = block.layout().lineAt(i)
+                    top = layout.blockBoundingRect(block).top() - block.layout().boundingRect().top() + line.y()
+                    if block.text().strip() and line.height() >= 1:
+                        yield block, top, top + line.height()
+                block = block.next()
+        for chapter in range(3):
+            reader.go(chapter)
+            for block, top, bottom in lines():
+                self.assertTrue(any(start - 5 <= top and bottom <= end + 5 for start, end in page.pages), (chapter, block.text()[:20]))
+            for index in range(len(page.pages)):  # a saved place opens the page where it was saved
+                page.show_page(index)
+                page.scroll_to(page.mark)
+                self.assertEqual(page.index, index, (chapter, page.pages, page.mark, page.cursorRect(app.QTextCursor(page.document()))))
+                end = page.pages[index][1]  # nothing of the next page looks out at the bottom
+                if chapter != 2 or index == len(page.pages) - 1:  # but for the table longer than a page
+                    self.assertFalse([block.text() for block, top, bottom in lines() if top < end - 5 and bottom > end + 5])
+            self.assertTrue(all(0 < end - start <= page.viewport().height() + 1 for start, end in page.pages), page.pages)
+            if chapter < 2:
+                self.assertTrue(all(end <= start for (_, end), (start, _) in zip(page.pages, page.pages[1:])), page.pages)
+        self.assertLess(page.document().size().height(), 5000)  # the missing picture is not endless
+        reader.go(0)
+        last = [max((bottom, block.text()) for block, top, bottom in lines() if bottom <= end + 5)[1] for _, end in page.pages]
+        self.assertFalse([text for text in last if text.startswith("Nadpis")])
+        count = len(page.pages)
+        self.assertGreater(count, 4)
+        self.assertEqual(reader.position.text(), f"Část 1 z 3 · stránka 1 z {count}")
+        for key, index in ((Qt.Key.Key_Right, 1), (Qt.Key.Key_Space, 2), (Qt.Key.Key_PageDown, 3), (Qt.Key.Key_Left, 2), (Qt.Key.Key_Up, 1),
+                           (Qt.Key.Key_Home, 0), (Qt.Key.Key_Left, 0), (Qt.Key.Key_End, count - 1)):
+            QTest.keyClick(page, key)
+            self.assertEqual((page.index, bar.value()), (index, page.pages[index][0]))
+        QTest.keyClick(page, Qt.Key.Key_Right)  # over the end of the section and back
+        self.assertEqual((page.chapter, page.index), (1, 0))
+        QTest.keyClick(page, Qt.Key.Key_Left)
+        self.assertEqual((page.chapter, page.index), (0, count - 1))
+        reader.go(0, "end")
+        self.assertEqual(page.index, count - 1)
+        page.show_page(3)
+        mark = page.mark
+        reader.resize(900, 500)
+        page.later.timeout.emit()
+        reader.zoom(2)
+        page.scroll_to(mark)
+        shown, (top, bottom) = app.QTextCursor(page.document()), page.pages[page.index]
+        shown.setPosition(mark)
+        self.assertTrue(0 <= page.cursorRect(shown).center().y() <= bottom - top)
+        reader.ways[False].click()
+        self.assertEqual((page.pages, page.paged, reader.position.text()), (None, False, "Část 1 z 3"))
+        self.assertLess(abs(page.cursorForPosition(QPoint(0, 0)).position() - mark), 200)
+        reader.close()
+
     def test_pictures_beside_the_text(self):
         css = ("img, .a { width: 100% } .a, .wide, .own { float: right } .a { width: 45% } .wide { width: 80% } .own { width: 30% } "
                ".h { display: none }")

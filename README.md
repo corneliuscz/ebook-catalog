@@ -35,7 +35,7 @@ V Nastavení je světlý, tmavý nebo podle Windows. Vlastní téma je [styl Qt]
 
 Obálka se bere ze souboru `cover.jpg` nebo `cover.png` ve složce knihy, jinak přímo z knihy. Když je ve složce víc různých knih, soubor se nepoužije.
 
-Tlačítko **Aa** ve čtečce otevře nastavení čtení: barvu stránky (světlá, sépiová, šalvějová, tmavá), velikost písma, řádkování, šířku textu, zarovnání (podle knihy, vlevo, do bloku) a písmo. Klik mimo nastavení ho zavře. Dokud barvu stránky nevyberete, řídí se vzhledem aplikace. Velikost písma mění i `Ctrl` `+` a `Ctrl` `−` nebo kolečko myši s `Ctrl`, `Ctrl` `0` vrátí výchozí. Obrázky SVG čtečka záměrně vynechává, protože umí načítat jiné soubory. Volba „Písmo vydavatele“ použije písma, která si nese sama kniha. Přibalená písma Literata, Vollkorn a Source Sans 3 mají licenci OFL, viz složka `fonts`.
+Tlačítko **Aa** ve čtečce otevře nastavení čtení: barvu stránky (světlá, sépiová, šalvějová, tmavá), velikost písma, řádkování, šířku textu, zarovnání (podle knihy, vlevo, do bloku) a písmo. Text se buď posouvá, nebo se v něm listuje po celých stránkách. Klik mimo nastavení ho zavře. Dokud barvu stránky nevyberete, řídí se vzhledem aplikace. Velikost písma mění i `Ctrl` `+` a `Ctrl` `−` nebo kolečko myši s `Ctrl`, `Ctrl` `0` vrátí výchozí. Obrázky SVG čtečka záměrně vynechává, protože umí načítat jiné soubory. Volba „Písmo vydavatele“ použije písma, která si nese sama kniha. Přibalená písma Literata, Vollkorn a Source Sans 3 mají licenci OFL, viz složka `fonts`.
 
 Volba **Normalizovat** je zapnutá a dává všem knihám stejný vzhled: odstavce s mezerami a zarovnané vlevo, nadpisy s menším řádkováním, podpis citátu vpravo a běžnou velikost textu v MOBI, které ho mají celý zmenšený nebo zvětšený. Schová také větu „This page intentionally left blank“. Když ji vypnete, čtečka se řídí knihou: zarovnáním, odsazením a mezerami odstavců, obtékanými obrázky, rámečky, velikostí písma, kurzívou, kapitálkami i číslováním. Barvy knihy se nepoužijí nikdy, soubor knihy se nemění.
 
@@ -43,7 +43,7 @@ Volba **Normalizovat** je zapnutá a dává všem knihám stejný vzhled: odstav
 
 - Čtečka si u každé knihy pamatuje, kde jste skončili, a tlačítko pak nabídne „Pokračovat“. U rozečtené knihy ukazuje proužek, kolik máte přečteno. Obsah knihy otevřete tlačítkem vlevo nahoře.
 - Když soubor knihy vyměníte za opravený, aplikace si ho načte sama a otevřená čtečka přejde na novou verzi.
-- Šipky po stranách textu i klávesy `←` a `→` přecházejí mezi částmi knihy. Na konci knihy je dole tlačítko „Dočteno“. Označí knihu jako přečtenou, nabídne hodnocení a příště ji otevře od začátku.
+- Šipky po stranách textu i klávesy `←` a `→` přecházejí mezi částmi knihy. Při listování obracejí stránky, stejně jako kolečko myši, mezerník a `Page Up` a `Page Down`; mezi částmi pak přechází `Ctrl` `←` a `Ctrl` `→`. Na konci knihy je dole tlačítko „Dočteno“. Označí knihu jako přečtenou, nabídne hodnocení a příště ji otevře od začátku.
 - Lupa nebo `Ctrl` `F` hledá v textu celé knihy, i bez háčků a čárek. `F3` a `Shift` `F3` přecházejí mezi nalezenými místy.
 - Klik na číslo poznámky ukáže poznámku v bublině. Tlačítko „Přejít na poznámku“ otevře místo, kde je v knize; klik jinam nebo `Esc` bublinu zavře.
 - Pravým tlačítkem na knize ji rovnou otevřete nebo změníte stav a hodnocení. Více knih vyberete s `Ctrl` nebo `Shift`.

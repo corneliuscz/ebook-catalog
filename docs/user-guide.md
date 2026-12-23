@@ -78,6 +78,8 @@ Open a book with **Read** in its details, with the right-click menu, or with `Ct
 
 The **Aa** button opens the reading settings: page color, text size, line spacing, text width and font. They apply to all books, and a click outside them closes them. Until you pick a page color, the reader follows the colors of the app. **Publisher’s font** uses the fonts that come with the book.
 
+**Moving through the book** switches between scrolling and turning whole pages. When turning pages, the arrows beside the text, `←` and `→`, the mouse wheel, `Space`, `Page Up` and `Page Down` turn a page and go on to the next section after the last one. `Home` and `End` go to the first and the last page of the section. The page numbers at the bottom count the pages of the section; they change with the size of the text and of the window.
+
 **Alignment** sets the usual text: as the book has it, to the left, or justified. Centered text and text on the right stay where the book puts them.
 
 **Normalize** gives all books the same look, repairs badly formatted ones, and is on by default. It aligns headings to the left when the book justifies them, tightens their lines, sets the signature of a quotation on the right, does not justify the text, gives MOBI text that is too small or too large its normal size, and hides the sentence “This page intentionally left blank”. Turn it off to see the book the way it was made: with its alignment, paragraph indents and spacing, pictures beside the text, boxes, separator lines, text sizes, italics, small capitals and numbering. The file is never changed.
@@ -92,7 +94,8 @@ The **Aa** button opens the reading settings: page color, text size, line spacin
 | `Enter` | Book details |
 | `Ctrl+Enter` | Read the book |
 | `Ctrl+A` | Select all books |
-| `←`, `→` | Previous and next section |
+| `←`, `→` | Previous and next section, or page when turning pages |
+| `Ctrl+←`, `Ctrl+→` | Previous and next section |
 | `Ctrl++`, `Ctrl+−`, `Ctrl+0` | Larger, smaller and default text |
 | `Ctrl` + mouse wheel | Text size |
 | `Esc` | Close the note, the search or the reading settings, then the book |
