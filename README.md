@@ -1,5 +1,7 @@
 # Book Catalog
 
+**English:** [User guide](docs/user-guide.md) · [Development](docs/development.md)
+
 Jednoduchý katalog e-knih pro Windows 10 a 11. Ukážete mu složku s knihami a on je zobrazí s obálkami, hodnocením, stavem čtení a poznámkami. Nic neposílá na internet a vaše soubory nemění.
 
 Přepis [původní aplikace v Electronu](https://github.com/shanteshpatil/ebook-catalog) (autor shanteshpatil, licence MIT) do Pythonu a Qt.
@@ -33,11 +35,12 @@ V Nastavení je světlý, tmavý nebo podle Windows. Vlastní téma je [styl Qt]
 
 Obálka se bere ze souboru `cover.jpg` nebo `cover.png` ve složce knihy, jinak přímo z knihy. Když je ve složce víc různých knih, soubor se nepoužije.
 
-Tlačítko **Aa** ve čtečce otevře nastavení čtení: barvu stránky (světlá, sépiová, šalvějová, tmavá), velikost písma, řádkování, šířku textu a písmo. Volba **Normalizovat** opravuje knihy se špatným formátováním: nadpisy nezarovnává do bloku a dá jim menší řádkování, celkově zmenšenému nebo zvětšenému textu MOBI vrátí běžnou velikost a schová větu „This page intentionally left blank“. Soubor knihy se nemění. Dokud barvu stránky nevyberete, řídí se vzhledem aplikace. Velikost písma mění i `Ctrl` `+` a `Ctrl` `−` nebo kolečko myši s `Ctrl`, `Ctrl` `0` vrátí výchozí. Volba „Písmo vydavatele“ použije písma, která si nese sama kniha. Přibalená písma Literata, Vollkorn a Source Sans 3 mají licenci OFL, viz složka `fonts`.
+Tlačítko **Aa** ve čtečce otevře nastavení čtení: barvu stránky (světlá, sépiová, šalvějová, tmavá), velikost písma, řádkování, šířku textu a písmo. Volba **Normalizovat** opravuje knihy se špatným formátováním: nadpisy nezarovnává do bloku a dá jim menší řádkování, celkově zmenšenému nebo zvětšenému textu MOBI vrátí běžnou velikost a schová větu „This page intentionally left blank“. Soubor knihy se nemění. Dokud barvu stránky nevyberete, řídí se vzhledem aplikace. Velikost písma mění i `Ctrl` `+` a `Ctrl` `−` nebo kolečko myši s `Ctrl`, `Ctrl` `0` vrátí výchozí. Obrázky SVG čtečka záměrně vynechává, protože umí načítat jiné soubory. Volba „Písmo vydavatele“ použije písma, která si nese sama kniha. Přibalená písma Literata, Vollkorn a Source Sans 3 mají licenci OFL, viz složka `fonts`.
 
 ## Čtení a úpravy
 
 - Čtečka si u každé knihy pamatuje, kde jste skončili, a tlačítko pak nabídne „Pokračovat“. U rozečtené knihy ukazuje proužek, kolik máte přečteno. Obsah knihy otevřete tlačítkem vlevo nahoře.
+- Když soubor knihy vyměníte za opravený, aplikace si ho načte sama a otevřená čtečka přejde na novou verzi.
 - Šipky po stranách textu přecházejí mezi částmi knihy. Na konci knihy je dole tlačítko „Dočteno“. Označí knihu jako přečtenou, nabídne hodnocení a příště ji otevře od začátku.
 - Pravým tlačítkem na knize ji rovnou otevřete nebo změníte stav a hodnocení. Více knih vyberete s `Ctrl` nebo `Shift`.
 - Všechny zkratky najdete v nabídce **☰ → Klávesové zkratky**.
@@ -46,6 +49,7 @@ Tlačítko **Aa** ve čtečce otevře nastavení čtení: barvu stránky (světl
 
 Vše je v `%APPDATA%\BookCatalog`: `books.db` (katalog), `books.bak.db` (záloha z posledního spuštění) a `covers` (obálky). Pro vlastní zálohu stačí zkopírovat celou složku při zavřené aplikaci.
 
+- Neočekávané chyby se zapisují do `errors.log` ve stejné složce. Mohou v něm být názvy a cesty knih.
 - Kniha, jejíž soubor zmizí, zůstane v katalogu jako chybějící i s poznámkou a hodnocením.
 - Mazání z aplikace přesouvá soubory do Koše. Síťový disk Koš nemá, tam se aplikace zeptá na trvalé smazání.
 
