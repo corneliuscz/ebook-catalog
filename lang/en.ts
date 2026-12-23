@@ -758,6 +758,10 @@ Number: how many folder levels below the library are categories.</translation>
         <translation>Scan finished.</translation>
     </message>
     <message>
+        <source>Neočekávaná chyba. Podrobnosti jsou v souboru {}.</source>
+        <translation>Unexpected error. Details are in the file {}.</translation>
+    </message>
+    <message>
         <source>Aplikace už běží.</source>
         <translation>The app is already running.</translation>
     </message>

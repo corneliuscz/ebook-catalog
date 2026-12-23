@@ -63,7 +63,7 @@ def make_pdf(path, title="PDF kniha", author="Autor"):
 
 
 def make_mobi(path, title="Kniha", author="Karel Čapek", version=6, encrypted=0, text=b"<html><body>Ahoj</body></html>",
-              compression=1, extra_records=()):
+              compression=1, extra_records=(), flags=0):
     exth = b""
     items = [(100, author.encode()), (503, title.encode()), (201, struct.pack(">L", 0))]
     for kind, value in items:
@@ -75,6 +75,7 @@ def make_mobi(path, title="Kniha", author="Karel Čapek", version=6, encrypted=0
     first_image = 2 + len(extra_records)
     for offset, value in ((20, 232), (28, 65001), (36, version), (108, first_image), (112, 2), (116, len(extra_records))):
         struct.pack_into(">L", head, offset, value)
+    struct.pack_into(">H", head, 242, flags)
     records = [bytes(head) + exth, text, *extra_records, picture("JPG")]
     position = 78 + 8 * len(records)
     table = b""
@@ -169,6 +170,15 @@ class DataSafety(Base):
         (self.data / "books.db").write_bytes(b"rozbito" * 1000)
         self.assertIn("obnovený", catalog.prepare(self.data))
         self.assertEqual(len(list(self.data.glob("books.damaged-*"))), 1)
+        self.cat = catalog.Catalog(self.data)
+        self.scan()
+        self.assert_kept()
+
+    def test_empty_database_never_replaces_the_backup(self):
+        self.cat.close()
+        catalog.prepare(self.data)
+        (self.data / "books.db").write_bytes(b"")
+        self.assertIn("obnovený", catalog.prepare(self.data))
         self.cat = catalog.Catalog(self.data)
         self.scan()
         self.assert_kept()
@@ -277,6 +287,20 @@ class Grouping(Base):
         self.assertEqual(book["formats"], ["epub", "mobi", "pdf", "azw3"])
         self.assertEqual((book["title"], book["author"]), ("Kniha", "Karel Čapek, Josef Čapek"))
 
+    def test_label_of_a_deleted_format_disappears(self):
+        make_epub(self.lib / "a.epub")
+        make_mobi(self.lib / "a.mobi")
+        self.scan()
+        (self.lib / "a.epub").unlink()
+        self.scan()
+        book = self.only()
+        self.assertEqual((book["formats"], book["missing"]), (["mobi"], False))
+        self.assertEqual(book["size"], (self.lib / "a.mobi").stat().st_size)
+        (self.lib / "a.mobi").unlink()
+        self.scan()
+        book = self.only()
+        self.assertEqual((book["formats"], book["missing"]), (["epub", "mobi"], True))
+
     def test_different_books_stay_apart(self):
         (self.lib / "x").mkdir()
         make_epub(self.lib / "1.epub")
@@ -380,6 +404,34 @@ class Formats(Base):
         make_mobi(self.lib / "drm.mobi", encrypted=2)
         self.assertRaises(catalog.Protected, catalog.open_book, self.lib / "drm.mobi", "mobi")
 
+    def test_palmdoc_text_with_data_behind_it(self):
+        text = (b"<html><body><p>Ahoj" + b"\xe1hoj"  # a space and a letter in one byte
+                + struct.pack(">H", 0x8000 | 5 << 3 | 2)  # five characters back, five long
+                + b"\x02" + "č".encode() + b"</p></body></html>")
+        behind = b"\xc4\x01" + b"\x01\x02\x03\x84"  # half a letter and its count, then four bytes of index data
+        make_mobi(self.lib / "p.mobi", compression=2, text=text + behind, flags=0b11)
+        book = catalog.open_book(self.lib / "p.mobi", "mobi")
+        self.addCleanup(book.close)
+        self.assertEqual(catalog.plain_text(book.html(0)), "Ahoj ahoj ahojč")
+        self.assertTrue(book.html(0).endswith("</p></div>"), book.html(0))
+
+    def test_endless_tags_do_not_freeze(self):
+        for tag in ("<!--", "<script ", "<style ", "<image ", "<body ", "<font "):
+            start = time.perf_counter()
+            catalog.usual_size([catalog.body_html(tag * 20000)])
+            self.assertLess(time.perf_counter() - start, 2, tag)
+        self.assertEqual(catalog.body_html("a<!-- > <p> -->b<SCRIPT>x</script >c<style>d</style>e<!-- f"), "abce<!-- f")
+        self.assertEqual(catalog.body_html("<svg><image width='1' xlink:href='a.png'/></svg>"), '<svg><img src="a.png"></svg>')
+
+    def test_svg_cannot_reach_other_files(self):
+        (self.lib / "secret.png").write_bytes(picture())
+        svg = f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="50" height="50">
+            <image width="50" height="50" xlink:href="{(self.lib / "secret.png").as_posix()}"/></svg>""".encode()
+        self.assertIsNone(catalog.make_cover(svg))
+        self.assertTrue(catalog.read_picture(svg).isNull())
+        for kind in ("PNG", "JPG", "BMP"):
+            self.assertEqual(catalog.read_picture(picture(kind)).width(), 600)
+
     def test_huffman_text(self):
         # Two 8 bit codes: 0xFF -> phrase 0, 0xFE -> phrase 1. Phrase 1 is itself compressed.
         quick = b"".join(struct.pack(">L", 0xFF << 8 | 0x80 | 8) for _ in range(256))
@@ -401,8 +453,10 @@ class Formats(Base):
     def test_csv_does_not_run_formulas(self):
         make_epub(self.lib / "a.epub", title="=1+1")
         self.scan()
-        self.cat.export_csv(self.data / "x.csv")
+        with mock.patch("winreg.QueryValueEx", return_value=(";", 1)):
+            self.cat.export_csv(self.data / "x.csv")
         self.cat.export_json(self.data / "x.json")
+        self.assertIn("Název;Autor;", (self.data / "x.csv").read_text("utf-8-sig"))
         self.assertIn("'=1+1", (self.data / "x.csv").read_text("utf-8-sig"))
 
 
@@ -672,7 +726,7 @@ class Windows(Base):
         reader.close()
         reader = show()
         reader.show()
-        self.assertEqual((reader.page.font().family(), reader.spacing, shown()), ("Verdana", 1.75, "1,75"))
+        self.assertEqual((reader.page.font().family(), reader.page.spacing, shown()), ("Verdana", 1.75, "1,75"))
         block = reader.page.document().begin()
         while block.isValid():  # the book must not override the chosen font
             self.assertFalse(block.begin().fragment().charFormat().fontFamilies())
@@ -680,14 +734,14 @@ class Windows(Base):
         for family in ("Literata", "Georgia"):  # the same distance whatever the font adds on its own
             reader.change_text(reader_font=family)
             reader.page.setHtml("<p>" + "slovo " * 300 + "</p>")
-            reader.space_lines()
+            reader.page.space_lines()
             lines = reader.page.document().begin().layout()
             self.assertAlmostEqual(lines.lineAt(2).y() - lines.lineAt(1).y(), 1.75 * 18, delta=1.1)
         reader.change_text(reader_font=app.PUBLISHER)  # also when the book brings a font unlike the one of the theme
         for value in (1.5, 2.25):
             choose(value)
             reader.page.setHtml("<p style=\"font-family: Arial\">" + "slovo " * 300 + "</p>")
-            reader.space_lines()
+            reader.page.space_lines()
             lines = reader.page.document().begin().layout()
             self.assertAlmostEqual(lines.lineAt(2).y() - lines.lineAt(1).y(), value * 18, delta=1.1)
         reader.close()
@@ -713,9 +767,9 @@ class Windows(Base):
         reader.sliders["reader_width"][0].setValue(0)
         self.assertLess(reader.page.viewport().width(), 0.85 * width)
         reader.sliders["reader_size"][0].setValue(9)
-        self.assertEqual((reader.size_, self.cat.get("reader_size")), (30, 30))
+        self.assertEqual((reader.page.size_, self.cat.get("reader_size")), (30, 30))
         next(b for b in reader.panel.findChildren(QPushButton) if b.text() == "Výchozí nastavení").click()
-        self.assertEqual((checked(), reader.size_, reader.page.viewport().width()), (["light"], 18, width))
+        self.assertEqual((checked(), reader.page.size_, reader.page.viewport().width()), (["light"], 18, width))
         QTest.keyClick(reader.fonts, Qt.Key.Key_Escape)
         self.assertEqual((reader.panel.isVisible(), reader.isVisible()), (False, True))
         reader.close()
@@ -761,7 +815,7 @@ class Windows(Base):
                 self.assertTrue(block.blockFormat().alignment() & side, block.text()[:20])
             for block, spacing in zip(blocks, (1.3, 1.3, 1.5)):
                 last = block.layout().lineCount() - 1
-                font = app.QFontInfo(block.begin().fragment().charFormat().font()).pixelSize() if spacing == 1.3 else reader.size_
+                font = app.QFontInfo(block.begin().fragment().charFormat().font()).pixelSize() if spacing == 1.3 else reader.page.size_
                 pitch = block.layout().lineAt(last).y() - block.layout().lineAt(last - 1).y()
                 self.assertAlmostEqual(pitch / font, spacing, delta=0.06)
         reader.normalize.click()  # off: the way the book has it
@@ -998,14 +1052,14 @@ class Windows(Base):
         reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
         reader.show()
         caption = reader.page.document().begin().next()
-        self.assertEqual((caption.next().text(), caption.blockFormat().bottomMargin()), ("Nadpis", reader.AFTER_CAPTION))
+        self.assertEqual((caption.next().text(), caption.blockFormat().bottomMargin()), ("Nadpis", reader.page.AFTER_CAPTION))
         for steps in (0, 6):
             reader.zoom(steps)
             lines = [caption.layout().lineAt(n).y() for n in range(caption.layout().lineCount())]
             steps = [b - a for a, b in zip(lines, lines[1:])]
             self.assertGreater(len(steps), 1)
             self.assertLessEqual(max(steps) - min(steps), 1)
-            self.assertLess(max(steps), 1.3 * reader.size_)
+            self.assertLess(max(steps), 1.3 * reader.page.size_)
         reader.close()
 
     def test_pictures_never_stick_out_of_the_column(self):
@@ -1054,7 +1108,7 @@ class Windows(Base):
         reader = show()
         self.assertEqual(reader.page.document().defaultFont().pixelSize(), 24)
         reader.zoom(99)
-        self.assertEqual((reader.size_, reader.larger.isEnabled()), (40, False))
+        self.assertEqual((reader.page.size_, reader.larger.isEnabled()), (40, False))
         reader.done(0)
 
     def read_long_book(self):
@@ -1085,6 +1139,94 @@ class Windows(Base):
         reader.close()
         self.assertEqual(self.cat.books()[0]["status"], "reading")
         self.assertEqual(app.Detail(window, book).findChild(QToolButton, "primary").text(), "Pokračovat v EPUB")
+
+    def test_place_is_saved_while_reading(self):
+        make_epub(self.lib / "a.epub", body="<p>slovo slovo</p>" * 500)
+        self.scan()
+        book = self.only()
+        number = book["files"][0]["id"]
+        self.cat.set_place(number, 0, 3000, 0.4)
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat, number, (0, 3000), book)
+        self.assertEqual(self.cat.places(book["id"]), {number: (0, 3000)})  # opening must not lose it
+        reader.saver.setInterval(10)
+        reader.show()
+        self.wait(lambda: not reader.place)
+        bar = reader.page.verticalScrollBar()
+        bar.setValue(bar.value() + 2000)
+        self.wait(lambda: self.cat.places(book["id"])[number][1] > 3500)
+        reader.close()
+
+    def test_scan_asked_for_during_another_one_is_not_lost(self):
+        make_epub(self.lib / "a.epub")
+        self.scan()
+        number = self.only()["files"][0]["id"]
+        with mock.patch.object(app, "SETTLE_MS", 10), mock.patch.object(app, "Scan", wraps=app.Scan) as scans:
+            window = self.window()
+            self.wait(lambda: len(scans.call_args_list) == 1 and not window.thread_)
+            window.scan()
+            window.scan(force={number})
+            self.wait(lambda: len(scans.call_args_list) == 3 and not window.thread_)
+            self.assertEqual([call.args[1] for call in scans.call_args_list], [set(), set(), {number}])
+            window.catalog.set("library", str(self.lib / "nic"))
+            window.scan()
+            window.scan()  # and the first one ends with an error
+            self.wait(lambda: len(scans.call_args_list) == 5 and not window.thread_)
+            window.close()
+
+    def test_replaced_file_shows_in_the_open_reader(self):
+        make_epub(self.lib / "a.epub", body="<p>starý text</p>" * 300)
+        self.scan()
+        with mock.patch.object(app, "SETTLE_MS", 10):
+            window = self.window()
+            window.open_file(window.model.rows[0], window.model.rows[0]["files"][0], window)
+            old = next(iter(window.readers))
+            self.wait(lambda: not old.place)
+            old.page.verticalScrollBar().setValue(3000)
+            (self.lib / "a.epub").write_bytes(b"PK half copied")
+            window.scan()
+            self.wait(lambda: not window.thread_ and window.books[0]["files"][0]["error"])
+            self.assertEqual(window.readers, {old})  # a broken file does not take the text away
+            make_epub(self.lib / "a.epub", body="<p>nový text</p>" * 300)
+            window.scan()
+            self.wait(lambda: window.readers and old not in window.readers)
+            new, = window.readers
+            self.assertIn("nový text", new.page.toPlainText())
+            self.wait(lambda: not new.place)
+            self.assertGreater(new.page.verticalScrollBar().value(), 2000)
+            window.close()
+
+    def test_closing_twice_is_harmless(self):
+        make_epub(self.lib / "a.epub")
+        self.scan()
+        window = self.window()
+        with mock.patch("sys.excepthook") as hook:
+            window.close()
+            window.close()
+        hook.assert_not_called()
+
+    def test_closed_windows_are_freed(self):
+        make_epub(self.lib / "a.epub")
+        self.scan()
+        window, before = self.window(), set(qt.allWidgets())
+        for _ in range(3):
+            QTimer.singleShot(0, lambda: qt.activeModalWidget().accept())
+            window.show_detail(window.model.rows[0])
+            window.open_file(window.model.rows[0], window.model.rows[0]["files"][0], window)
+            next(iter(window.readers)).close()
+        self.wait(lambda: not any(isinstance(w, (app.Detail, app.Reader)) for w in set(qt.allWidgets()) - before))
+        window.close()
+
+    def test_unexpected_error_is_written_down(self):
+        with mock.patch.object(app, "message") as shown, mock.patch("sys.excepthook"):
+            app.report_errors(self.data)
+            for _ in range(2):
+                try:
+                    raise KeyError("ouha")
+                except KeyError as error:
+                    app.sys.excepthook(type(error), error, error.__traceback__)
+            self.wait(lambda: shown.called)
+        self.assertEqual((self.data / "errors.log").read_text("utf-8").count("KeyError: 'ouha'"), 1)
+        self.assertEqual(shown.call_count, 1)
 
     def test_progress_is_shown_for_books_being_read(self):
         window, book, show = self.read_long_book()
@@ -1159,6 +1301,13 @@ class Windows(Base):
         window = self.window()
         self.assertTrue(window.as_list.isChecked())
         self.assertEqual((window.sort_key, window.sort.text()), ("author", "Autor: A–Z"))
+
+    def test_theme_in_another_encoding_does_not_stop_the_start(self):
+        (self.data / "themes").mkdir()
+        (self.data / "themes" / "moje.qss").write_bytes("/* žluté */ * { color: red; }".encode("cp1250"))
+        app.apply_theme("moje.qss", self.data)
+        self.assertIn("color: red", qt.styleSheet())
+        app.apply_theme("light")
 
     def test_themes(self):
         self.addCleanup(lambda: app.apply_theme("light"))

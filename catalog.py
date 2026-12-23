@@ -15,6 +15,7 @@ import struct
 import sys
 import time
 import urllib.parse
+import winreg
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -38,6 +39,8 @@ COVER_SIZE = QSize(330, 480)
 COVER_NAMES = ("cover.jpg", "cover.jpeg", "cover.png")
 MAX_COVER = 30 << 20
 PDF_TIMEOUT = 30
+PICTURES = ("jpeg", "png", "gif", "webp", "bmp")  # not SVG: it can load other files, even from the network
+IN_APP = ("epub", "mobi", "azw")  # formats the reader shows
 
 
 class LibraryUnavailable(Exception):
@@ -112,16 +115,23 @@ def meta_key(meta):
     return "|".join(words) if all(words) else None
 
 
-def make_cover(data):
-    """Shrink cover image bytes to a small JPEG, or None when they are not a usable image. Runs in the Helper process."""
+def read_picture(data, limit=None):
+    """Decode a picture from a book, scaled down to the limit. The image is null when it is not usable."""
     buffer = QBuffer()
     buffer.setData(QByteArray(data))
     buffer.open(QIODevice.OpenModeFlag.ReadOnly)
     reader = QImageReader(buffer)
+    if bytes(reader.format().data()).decode() not in PICTURES:
+        return QImage()
     size = reader.size()
-    if size.width() > COVER_SIZE.width() or size.height() > COVER_SIZE.height():
-        reader.setScaledSize(size.scaled(COVER_SIZE, Qt.AspectRatioMode.KeepAspectRatio))
-    image = reader.read()
+    if limit and (size.width() > limit.width() or size.height() > limit.height()):
+        reader.setScaledSize(size.scaled(limit, Qt.AspectRatioMode.KeepAspectRatio))
+    return reader.read()
+
+
+def make_cover(data):
+    """Shrink cover image bytes to a small JPEG, or None when they are not a usable image. Runs in the Helper process."""
+    image = read_picture(data, COVER_SIZE)
     if image.isNull():
         return None
     if image.hasAlphaChannel():
@@ -278,7 +288,7 @@ class Epub:
     def font_rules(self, index):
         """Fonts the publisher chose for a chapter: {name: [archive members]}, [(selector, [names])]."""
         text, base = self.text(index), self.chapters[index]
-        sheets = [(base, css) for css in re.findall(r"(?is)<style\b[^>]*>(.*?)</style", text)]
+        sheets = [(base, re.split("(?i)</style", part)[0]) for part in re.split(r"(?i)<style\b[^<>]*>", text)[1:]]
         for tag in re.findall(r"(?i)<link\b[^<>]*>", text):
             href = re.search(r"""(?i)\bhref\s*=\s*["']([^"']+)""", tag)
             name = href and self.locate(base, href[1])
@@ -357,14 +367,33 @@ def css_fonts(css):
     return found
 
 
+def without_hidden(text):
+    """Cut out scripts, styles and comments. A single regular expression would take minutes on many that never end."""
+    kept, at, endless = [], 0, set()
+    for start in re.finditer(r"(?i)<(?:(script|style)\b|!--)", text):
+        kind = (start[1] or "").lower()
+        if start.start() < at or kind in endless:
+            continue
+        end = re.compile(rf"(?i)</{kind}\s*>" if kind else "-->").search(text, start.end())
+        if end:
+            kept.append(text[at:start.start()])
+            at = end.end()
+        else:
+            endless.add(kind)
+    return "".join(kept) + text[at:]
+
+
 def body_html(text):
     # The body becomes a <div>, so that its class still works in the publisher's font rules.
-    text = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>|<!--.*?-->", "", text)
-    if match := re.search(r"(?i)<body\b[^>]*>", text):
+    text = without_hidden(text)
+    if match := re.search(r"(?i)<body\b[^<>]*>", text):
         kind = re.search(r"""(?i)\bclass\s*=\s*["']([\w\s-]*)""", match[0])
         text = (f'<div class="x-body {kind[1] if kind else ""}">' + re.split(r"(?i)</body\s*>", text[match.end():])[0] + "</div>")
     # SVG wrapped cover pages: Qt knows <img> only.
-    text = re.sub(r"""(?i)<image\b[^>]*?href\s*=\s*(["'])(.*?)\1[^>]*>""", r'<img src="\2">', text)
+    def image(tag):
+        source = re.search(r"""(?i)href\s*=\s*(["'])(.*?)\1""", tag[0])
+        return f'<img src="{source[2]}">' if source else tag[0]
+    text = re.sub(r"(?i)<image\b[^<>]*>", image, text)
     # Qt has no XHTML mode: an empty <a id="x"/> would swallow the text after it.
     return re.sub(r"<(a|span|div|p|i|b|em|strong)\b([^<>]*)/>", r"<\1\2></\1>", text)
 
@@ -488,8 +517,8 @@ class Mobi:
                 last = target
         text = b"".join(pieces + [text[last:]])
         text = re.sub(rb"""filepos=["']?(\d+)["']?""", lambda m: b'href="#fp%d"' % int(m[1]), text)
-        text = re.sub(rb"""(?i)(<img\b[^>]*?)recindex=["']?(\d+)["']?""", rb'\1src="\2"', text)
-        parts = re.split(r"(?i)<mbp:pagebreak\b[^>]*>(?:</mbp:pagebreak>)?", body_html(text.decode(self.encoding, "replace")))
+        text = re.sub(rb"""(?i)(<img\b[^<>]*?)recindex=["']?(\d+)["']?""", rb'\1src="\2"', text)
+        parts = re.split(r"(?i)<mbp:pagebreak\b[^<>]*>(?:</mbp:pagebreak>)?", body_html(text.decode(self.encoding, "replace")))
         self.chapters = [p for p in parts if re.search(r"(?i)<img\b", p) or plain_text(p)]
         if not self.chapters:
             raise ValueError(QT_TR_NOOP("v knize není žádný čitelný text"))
@@ -527,11 +556,12 @@ class Mobi:
 
 
 # Books made from a PDF have it at the start of a part, often with the name of the chapter right behind it.
-BLANK_PAGE = re.compile(r"(?i)^(?:\s*this page (?:is |was )?intentionally left blank\b[\s.]*)+")
+BLANK_NOTE = r"this page (?:is |was )?intentionally left blank\b[\s.]*"
+BLANK_PAGE = re.compile(rf"(?i)^(?:\s*{BLANK_NOTE})+")
 
 
 def without_blank_note(text):
-    return re.sub(r"(?i)(>\s*)this page (?:is |was )?intentionally left blank\b[\s.]*", r"\1", text)
+    return re.sub(rf"(?i)(>\s*){BLANK_NOTE}", r"\1", text)
 
 
 def usual_size(chapters):
@@ -544,7 +574,7 @@ def usual_size(chapters):
     letters = collections.Counter()
     for chapter in chapters:
         open_tags = [0]
-        for tag, end, text in re.findall(r"(?i)(<(/?)font\b[^>]*>)|<[^>]*>|([^<]+)", chapter):
+        for tag, end, text in re.findall(r"(?i)(<(/?)font\b[^<>]*>)|<[^<>]*>|([^<]+)", chapter):
             if text:
                 letters[open_tags[-1]] += len(text.strip())
             elif end:
@@ -559,7 +589,7 @@ def usual_size(chapters):
 
     def normal(tag):
         return re.sub(r"""(?i)\bsize\s*=\s*["']?\s*[+-]?\d+["']?""", 'size="3"', tag[0]) if step(tag[0]) in between else tag[0]
-    return [re.sub(r"(?i)<font\b[^>]*>", normal, chapter) for chapter in chapters]
+    return [re.sub(r"(?i)<font\b[^<>]*>", normal, chapter) for chapter in chapters]
 
 
 def strip_trailing(data, flags):
@@ -821,6 +851,7 @@ def set_aside(database, target):
 def healthy(path):
     connection = sqlite3.connect(path)
     try:
+        connection.execute("select 1 from books limit 1")  # an empty file passes the check below
         return connection.execute("pragma quick_check").fetchone()[0] == "ok"
     except sqlite3.DatabaseError:
         return False
@@ -922,8 +953,9 @@ class Catalog:
             book["files"] = sorted(files[row["id"]], key=lambda f: (f["missing"], ORDER.index(f["format"])))
             first = book["files"][0]
             book["folder"] = os.sep.join(parts_below(first["path"], root)[:-1])
-            book["formats"] = list(dict.fromkeys(f["format"] for f in book["files"]))
-            book["size"] = sum(f["size"] for f in book["files"])
+            present = [f for f in book["files"] if not f["missing"]] or book["files"]  # a book with no file left keeps its labels
+            book["formats"] = list(dict.fromkeys(f["format"] for f in present))
+            book["size"] = sum(f["size"] for f in present)
             book["missing"] = bool(first["missing"])
             cover = next((f for f in book["files"] if f["cover"]), None)
             book["cover"] = str(self.covers / f"{cover['id']}.jpg") if cover else None
@@ -1019,7 +1051,7 @@ class Catalog:
         found, folders, unreadable, pictures = self.walk()
         # Scanned data can be read again, so do not wait for the disk after every book. User edits do wait.
         self.db.execute("pragma synchronous = normal")
-        result = {"added": 0, "updated": 0, "missing": 0, "busy": [], "folders": folders, "unreadable": unreadable}
+        result = {"added": 0, "updated": 0, "missing": 0, "changed": set(), "busy": [], "folders": folders, "unreadable": unreadable}
         rows = {os.path.normcase(r["path"]): r for r in self.db.execute("select * from files")}
         with self.db:
             for key, row in rows.items():
@@ -1067,6 +1099,8 @@ class Catalog:
                     error = f"{type(problem).__name__}: {problem}"
                 self._store(path, stat, file_id, fmt, meta, cover, error)
                 result["updated" if file_id else "added"] += 1
+                if file_id:
+                    result["changed"].add(file_id)
             self._folder_covers(pictures, cancelled, helper)
         finally:
             helper.close()
@@ -1155,8 +1189,10 @@ class Catalog:
     def export_csv(self, path):
         # A title starting with = would run as a formula in Excel.
         safe = lambda v: "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\International") as key:
+            separator = winreg.QueryValueEx(key, "sList")[0]  # Excel splits columns by it, Czech has a semicolon
         with open(path, "w", encoding="utf-8-sig", newline="") as file:
-            writer = csv.writer(file)
+            writer = csv.writer(file, delimiter=separator if len(separator) == 1 else ",")
             writer.writerow([tr("Název"), tr("Autor"), tr("Série"), tr("Díl"), tr("Rok"), tr("Vydavatel"), tr("Formáty"), tr("Složka"),
                              tr("Velikost (B)"), tr("Hodnocení"), tr("Stav"), tr("Poznámka"), tr("Soubory")])
             for b in self.books():

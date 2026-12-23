@@ -1,5 +1,6 @@
 """The window. All data work lives in catalog.py."""
 import ctypes
+import datetime
 import functools
 import html
 import math
@@ -8,6 +9,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import traceback
 import unicodedata
 
 from PySide6.QtCore import (QT_TR_NOOP, QAbstractTableModel, QCollator, QItemSelectionModel, QFile, QFileSystemWatcher,
@@ -250,7 +252,7 @@ def apply_theme(name, folder=None):
     else:
         hints.unsetColorScheme()
     colors.update(DARK if (scheme or hints.colorScheme()) == Qt.ColorScheme.Dark else LIGHT)
-    sheet = own.read_text("utf-8-sig") if own else STYLE % {**colors, "assets": ASSETS}
+    sheet = own.read_text("utf-8-sig", "replace") if own else STYLE % {**colors, "assets": ASSETS}
     if sheet != application.styleSheet():  # restyling every widget is the slow part
         application.setStyleSheet(sheet)
     if application.platformName() == "windows":
@@ -370,12 +372,19 @@ def explain(error):
     return known.get(kind, tr("Soubor je poškozený nebo neúplný. Zkuste ho stáhnout znovu.")) + "\n\n" + tr("Podrobnosti: {}").format(text)
 
 
+def run(dialog):
+    """Show a dialog and free it afterwards; its parent would keep it until the end."""
+    result = dialog.exec()
+    dialog.deleteLater()
+    return result
+
+
 def message(parent, title, text, buttons=QMessageBox.StandardButton.Ok, icon=QMessageBox.Icon.Information,
             default=QMessageBox.StandardButton.NoButton):
     box = QMessageBox(icon, title, text, buttons, parent)
     box.setDefaultButton(default)
     box.setTextFormat(Qt.TextFormat.PlainText)
-    return box.exec()
+    return run(box)
 
 
 # ── Book list ─────────────────────────────────────────────────────────────
@@ -706,6 +715,13 @@ class Page(QTextBrowser):
     LINE = 68  # letters; longer lines make the eye lose its place
     letters = LINE
     arrows = ()  # the buttons that lie over the left and the right margin
+    BIG_PICTURE = 100  # pixels; smaller ones are symbols and initials that belong into the line
+    HEADING = 1.3  # line spacing of big text
+    AFTER_CAPTION = 28  # pixels, against 12 between paragraphs
+    SPACING, SPACINGS = 1.5, (1.3, 1.5, 1.75, 2.0, 2.25, 2.5)
+    size_, spacing = 18, SPACING  # height of the text in pixels and of its lines in multiples of it
+    publisher = False  # every paragraph can have a font of its own
+    captions = headings = ()  # cursors in the captions under pictures and in the big text of headings
 
     def resizeEvent(self, event):
         self.fit()  # first, because Qt breaks the lines for the width it finds here
@@ -738,8 +754,188 @@ class Page(QTextBrowser):
                 data = self.book.resource(self.chapter, url.toString(QUrl.ComponentFormattingOption.FullyEncoded))
             except Exception:
                 data = None
-            return QImage.fromData(data) if data else QImage()
+            return catalog.read_picture(data) if data else QImage()
         return b""
+
+    def typeset(self, text, normalize):
+        self.captions, self.headings = [], []
+        self.setHtml(text)
+        if "<img" in text.lower():
+            self.place_pictures()
+        if normalize:
+            self.find_headings()
+        self.space_lines()
+
+    def space_lines(self):
+        # A distance and not a proportion, which would also stretch the space around pictures.
+        # Counted from the size of the text, because fonts differ in how much space they add themselves.
+        def space(cursor, font, height=self.spacing * self.size_):
+            spacing = QTextBlockFormat()
+            spacing.setLineHeight(height - QFontMetricsF(font).height(),
+                                  QTextBlockFormat.LineHeightTypes.LineDistanceHeight.value)
+            cursor.mergeBlockFormat(spacing)
+
+        document, base = self.document(), self.font()
+        cursor = QTextCursor(document)
+        cursor.beginEditBlock()
+        cursor.select(QTextCursor.SelectionType.Document)
+        space(cursor, base)
+        if self.publisher:  # every paragraph can have a font of its own
+            block, runs = document.begin(), []  # neighbours with the same font go together, one by one would be slow
+            while block.isValid():
+                parts = block.begin()
+                families = None if parts.atEnd() else parts.fragment().charFormat().fontFamilies()
+                if not runs or runs[-1][0] != families:
+                    runs.append([families, block.position(), 0])
+                runs[-1][2] = block.position()
+                block = block.next()
+            for families, first, last in runs:
+                if families:
+                    font = QFont(base)
+                    font.setFamilies(families)
+                    run = QTextCursor(document)
+                    run.setPosition(first)
+                    run.setPosition(last, QTextCursor.MoveMode.KeepAnchor)
+                    space(run, font)
+        closer = self.SPACINGS[max(0, self.SPACINGS.index(self.spacing) - 1)]
+        for caption in self.captions:  # small print, a step closer than the text
+            font = caption.charFormat().font()
+            space(caption, font, closer * QFontInfo(font).pixelSize())
+        for heading in self.headings:
+            font = heading.charFormat().font()
+            space(heading, font, self.HEADING * QFontInfo(font).pixelSize())
+        cursor.endEditBlock()
+
+    def find_headings(self):
+        """Paragraphs with mostly big text; many books do not mark their headings in any other way.
+        Justified, they would have holes between the words."""
+        document, sizes = self.document(), {}
+        block = document.begin()
+        while block.isValid():
+            parts, letters, big = block.begin(), 0, None  # big: letters and end of the longest piece
+            while not parts.atEnd():
+                part = parts.fragment()
+                style, length = part.charFormat(), len(part.text().strip())
+                key = (style.fontPointSize(), style.property(QTextFormat.Property.FontPixelSize.value),
+                       style.property(QTextFormat.Property.FontSizeAdjustment.value))
+                if key not in sizes:
+                    sizes[key] = QFontInfo(style.font()).pixelSize()
+                if sizes[key] >= 1.15 * self.size_ and not style.isImageFormat():
+                    letters += length
+                    if not big or length > big[0]:
+                        big = length, part.position() + part.length()
+                parts += 1
+            if big and letters * 2 > len(block.text().strip()):  # a big initial does not make a heading
+                cursor = QTextCursor(document)
+                cursor.setPosition(big[1])  # behind the last letter, to have its font
+                if block.blockFormat().alignment() & Qt.AlignmentFlag.AlignJustify:
+                    left = QTextBlockFormat()
+                    left.setAlignment(Qt.AlignmentFlag.AlignLeft)
+                    cursor.mergeBlockFormat(left)
+                self.headings.append(cursor)
+            block = block.next()
+
+    def place_pictures(self):
+        """Centre pictures that stand alone, or they would move with the edge of the column when it gets wider.
+        A big one inside a paragraph gets a line of its own; many books glue the caption to its side.
+        Qt narrows a wide picture but keeps the height that the book gives it, so forget that height."""
+        document, found = self.document(), []
+        block = document.begin()
+        while block.isValid():
+            parts, alone = block.begin(), not block.text().replace("\ufffc", "").strip()
+            while not parts.atEnd():
+                part = parts.fragment()
+                if part.charFormat().isImageFormat():
+                    found.append((part.position(), part.position() + part.length(), part.charFormat().toImageFormat(), alone))
+                parts += 1
+            block = block.next()
+        for first, last, picture, alone in reversed(found):  # from the end, so that the positions stay true
+            width, height = picture.width(), picture.height()
+            if not (width and height):
+                image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(picture.name()))
+                width, height = (image.width(), image.height()) if isinstance(image, QImage) else (0, 0)
+            elif picture.hasProperty(QTextFormat.Property.ImageHeight.value):
+                picture.clearProperty(QTextFormat.Property.ImageHeight.value)
+                cursor = QTextCursor(document)
+                cursor.setPosition(first)
+                cursor.setPosition(last, QTextCursor.MoveMode.KeepAnchor)
+                cursor.setCharFormat(picture)
+            if alone:
+                middle = QTextBlockFormat()
+                middle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+                middle.setTextIndent(0)
+                QTextCursor(document.findBlock(first)).mergeBlockFormat(middle)
+            elif min(width, height) >= self.BIG_PICTURE:
+                self.own_line(first, last)
+
+    def own_line(self, first, last):
+        """Split the paragraph around the picture between the two positions."""
+        document = self.document()
+        block = document.findBlock(first)
+        before, after = block.text()[:first - block.position()], block.text()[last - block.position():]
+        plain, left = block.blockFormat(), Qt.AlignmentFlag.AlignLeft
+        cursor = QTextCursor(document)
+        if after.strip():
+            cursor.setPosition(last)
+            for _ in range(len(after) - len(after.lstrip())):  # spaces and line breaks
+                cursor.deleteChar()
+            caption = QTextBlockFormat(plain)
+            if len(after) < 300:  # a caption, not the text of the book
+                caption.setTopMargin(0)
+                caption.setBottomMargin(self.AFTER_CAPTION)
+                caption.setTextIndent(0)
+                if plain.alignment() & Qt.AlignmentFlag.AlignJustify:
+                    caption.setAlignment(left)
+            cursor.insertBlock(caption)
+            self.set_caption(cursor.block(), plain)
+        cursor.setPosition(first)
+        if before.strip():
+            for _ in range(len(before) - len(before.rstrip())):
+                cursor.deletePreviousChar()
+            cursor.insertBlock(plain)
+        line = QTextBlockFormat(plain)
+        line.setTextIndent(0)
+        if after.strip():
+            line.setBottomMargin(6)
+        if plain.alignment() & Qt.AlignmentFlag.AlignJustify:
+            line.setAlignment(left)
+        cursor.setBlockFormat(line)
+
+    def set_caption(self, block, plain):
+        """Small print at the start of the block is a caption; what follows it in the usual size is not."""
+        parts, end = block.begin(), 0
+        while not parts.atEnd():
+            part = parts.fragment()
+            if part.text().strip():
+                if QFontInfo(part.charFormat().font()).pixelSize() >= self.size_:
+                    break
+                end = part.position() + len(part.text().rstrip())
+            parts += 1
+        if not end:
+            return
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(end)
+        rest = block.text()[end - block.position():]
+        for _ in range(len(rest) - len(rest.lstrip())):
+            cursor.deleteChar()
+        if rest.strip():
+            cursor.insertBlock(plain)
+        for number, character in enumerate(block.text()):
+            if character == "\u2028":  # line breaks come in the usual size and would push the lines apart
+                cursor.setPosition(block.position() + number)
+                style = cursor.charFormat()
+                cursor.movePosition(QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor)
+                cursor.setCharFormat(style)
+        cursor.setPosition(block.position())
+        look = QTextBlockFormat()
+        look.setTopMargin(0)
+        look.setBottomMargin(self.AFTER_CAPTION)
+        look.setTextIndent(0)
+        if plain.alignment() & Qt.AlignmentFlag.AlignJustify:
+            look.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        cursor.mergeBlockFormat(look)
+        cursor.setPosition(block.position() + 1)  # behind the first letter, to have its font
+        self.captions.append(cursor)
 
 
 def without_colors(text, fonts=True):
@@ -784,7 +980,7 @@ class Strip(QWidget):
             self.motion = QVariantAnimation(self, startValue=float(start), endValue=1.0, duration=900)
             self.motion.setEasingCurve(QEasingCurve.Type.OutQuart)
             self.motion.valueChanged.connect(self.move_to)
-            QTimer.singleShot(250, self.motion.start)
+            QTimer.singleShot(250, self, self.motion.start)
 
     def move_to(self, part):
         self.part = part
@@ -803,10 +999,6 @@ class Title(QLabel):
 
 class Reader(QDialog):
     SIZE, SMALLEST, LARGEST = 18, 12, 40  # text height in pixels
-    BIG_PICTURE = 100  # pixels; smaller ones are symbols and initials that belong into the line
-    HEADING = 1.3  # line spacing of big text
-    AFTER_CAPTION = 28  # pixels, against 12 between paragraphs
-    SPACING, SPACINGS = 1.5, (1.3, 1.5, 1.75, 2.0, 2.25, 2.5)
     WIDTHS = range(48, 101, 4)  # letters in a line
     look = colors  # the colours of this window
 
@@ -820,8 +1012,6 @@ class Reader(QDialog):
         self.end = None  # the closing page, once the book is finished
         self.reading = reading = QFrame(objectName="reading")  # its shortcuts sleep while the closing page is shown
         self.loaded = {}  # font file in the book: (number, family)
-        self.captions = []  # cursors in the captions under pictures
-        self.headings = []  # cursors in the big text of headings
         self.place = place  # where to continue; cleared once the page is there
         self.page = Page(accessibleName=title)
         self.page.book = book
@@ -892,11 +1082,14 @@ class Reader(QDialog):
         self.show_text()
         self.go(place[0] if place and place[0] < len(book.chapters) else 0)
         self.place = place
+        self.saver = QTimer(self, singleShot=True, interval=2000)  # a power cut must not cost the reader the place
+        self.saver.timeout.connect(self.remember)
+        self.page.verticalScrollBar().valueChanged.connect(lambda: self.saver.start())
         self.finished.connect(self.leave)
 
     def showEvent(self, event):
         super().showEvent(event)
-        QTimer.singleShot(0, self.continue_reading)  # the text has its final width only now
+        QTimer.singleShot(0, self, self.continue_reading)  # the text has its final width only now
 
     def continue_reading(self):
         if self.place:
@@ -1002,6 +1195,7 @@ class Reader(QDialog):
         return (sum(self.sizes[:chapter]) + self.sizes[chapter] * part) / max(1, sum(self.sizes))
 
     def leave(self):
+        self.saver.stop()
         try:
             self.remember()
         finally:
@@ -1092,7 +1286,7 @@ class Reader(QDialog):
         self.go(*self.entries[item.data(0, Qt.ItemDataRole.UserRole)][1:3])
 
     def zoom(self, steps):
-        self.change_text(reader_size=min(max(self.size_ + 2 * steps, self.SMALLEST), self.LARGEST))
+        self.change_text(reader_size=min(max(self.page.size_ + 2 * steps, self.SMALLEST), self.LARGEST))
 
     def build_panel(self):
         """How the text looks. Lies over the page, so that opening it does not move the text."""
@@ -1131,7 +1325,7 @@ class Reader(QDialog):
             button.clicked.connect(lambda _=False, step=step: self.zoom(step))
         for key, name, values, before, after in (
                 ("reader_size", tr("Velikost písma"), range(self.SMALLEST, self.LARGEST + 1, 2), self.smaller, self.larger),
-                ("reader_spacing", tr("Řádkování"), self.SPACINGS, None, None),
+                ("reader_spacing", tr("Řádkování"), Page.SPACINGS, None, None),
                 ("reader_width", tr("Šířka textu"), self.WIDTHS, None, None)):
             slider = QSlider(Qt.Orientation.Horizontal, maximum=len(values) - 1, pageStep=1, accessibleName=name)
             slider.valueChanged.connect(lambda at, key=key, values=values: self.change_text(**{key: values[at]}))
@@ -1184,7 +1378,7 @@ class Reader(QDialog):
 
         column.addSpacing(12)
         reset, close = QPushButton(tr("Výchozí nastavení"), objectName="link"), QPushButton(tr("Hotovo"), objectName="primary")
-        reset.clicked.connect(lambda: self.change_text(reader_page=None, reader_size=self.SIZE, reader_spacing=self.SPACING,
+        reset.clicked.connect(lambda: self.change_text(reader_page=None, reader_size=self.SIZE, reader_spacing=Page.SPACING,
                                                        reader_width=Page.LINE, reader_font=None, reader_normalize=True))
         close.clicked.connect(lambda: self.show_panel.setChecked(False))
         row = QHBoxLayout()
@@ -1268,16 +1462,17 @@ class Reader(QDialog):
         self.keep_line(change)
 
     def show_text(self):
-        self.size_ = size = self.settings.get("reader_size", self.SIZE)
+        self.page.size_ = size = self.settings.get("reader_size", self.SIZE)
         font = self.settings.get("reader_font")  # none: the one from the theme
         family = f'font-family: "{font}";' if font and font != PUBLISHER else ""
         self.page.setStyleSheet(f"QTextBrowser {{ font-size: {size}px; {family} }}")
         self.page.letters = self.settings.get("reader_width", Page.LINE)
         self.page.fit()
-        spacing = self.settings.get("reader_spacing", self.SPACING)
-        self.spacing = spacing if spacing in self.SPACINGS else self.SPACING
-        self.space_lines()
-        for value, (slider, values, shown) in zip((size, self.spacing, self.page.letters), self.sliders.values()):
+        spacing = self.settings.get("reader_spacing", Page.SPACING)
+        self.page.spacing = spacing if spacing in Page.SPACINGS else Page.SPACING
+        self.page.publisher = font == PUBLISHER
+        self.page.space_lines()
+        for value, (slider, values, shown) in zip((size, self.page.spacing, self.page.letters), self.sliders.values()):
             text = f"{value:g}".replace(".", QLocale().decimalPoint())
             shown.setText(text)
             slider.setAccessibleDescription(text)
@@ -1291,177 +1486,6 @@ class Reader(QDialog):
         self.smaller.setEnabled(size > self.SMALLEST)
         self.larger.setEnabled(size < self.LARGEST)
 
-    def space_lines(self):
-        # A distance and not a proportion, which would also stretch the space around pictures.
-        # Counted from the size of the text, because fonts differ in how much space they add themselves.
-        def space(cursor, font, height=self.spacing * self.size_):
-            spacing = QTextBlockFormat()
-            spacing.setLineHeight(height - QFontMetricsF(font).height(),
-                                  QTextBlockFormat.LineHeightTypes.LineDistanceHeight.value)
-            cursor.mergeBlockFormat(spacing)
-
-        document, base = self.page.document(), self.page.font()
-        cursor = QTextCursor(document)
-        cursor.beginEditBlock()
-        cursor.select(QTextCursor.SelectionType.Document)
-        space(cursor, base)
-        if self.settings.get("reader_font") == PUBLISHER:  # every paragraph can have a font of its own
-            block, runs = document.begin(), []  # neighbours with the same font go together, one by one would be slow
-            while block.isValid():
-                parts = block.begin()
-                families = None if parts.atEnd() else parts.fragment().charFormat().fontFamilies()
-                if not runs or runs[-1][0] != families:
-                    runs.append([families, block.position(), 0])
-                runs[-1][2] = block.position()
-                block = block.next()
-            for families, first, last in runs:
-                if families:
-                    font = QFont(base)
-                    font.setFamilies(families)
-                    run = QTextCursor(document)
-                    run.setPosition(first)
-                    run.setPosition(last, QTextCursor.MoveMode.KeepAnchor)
-                    space(run, font)
-        closer = self.SPACINGS[max(0, self.SPACINGS.index(self.spacing) - 1)]
-        for caption in self.captions:  # small print, a step closer than the text
-            font = caption.charFormat().font()
-            space(caption, font, closer * QFontInfo(font).pixelSize())
-        for heading in self.headings:
-            font = heading.charFormat().font()
-            space(heading, font, self.HEADING * QFontInfo(font).pixelSize())
-        cursor.endEditBlock()
-
-    def find_headings(self):
-        """Paragraphs with mostly big text; many books do not mark their headings in any other way.
-        Justified, they would have holes between the words."""
-        document, sizes = self.page.document(), {}
-        block = document.begin()
-        while block.isValid():
-            parts, letters, big = block.begin(), 0, None  # big: letters and end of the longest piece
-            while not parts.atEnd():
-                part = parts.fragment()
-                style, length = part.charFormat(), len(part.text().strip())
-                key = (style.fontPointSize(), style.property(QTextFormat.Property.FontPixelSize.value),
-                       style.property(QTextFormat.Property.FontSizeAdjustment.value))
-                if key not in sizes:
-                    sizes[key] = QFontInfo(style.font()).pixelSize()
-                if sizes[key] >= 1.15 * self.size_ and not style.isImageFormat():
-                    letters += length
-                    if not big or length > big[0]:
-                        big = length, part.position() + part.length()
-                parts += 1
-            if big and letters * 2 > len(block.text().strip()):  # a big initial does not make a heading
-                cursor = QTextCursor(document)
-                cursor.setPosition(big[1])  # behind the last letter, to have its font
-                if block.blockFormat().alignment() & Qt.AlignmentFlag.AlignJustify:
-                    left = QTextBlockFormat()
-                    left.setAlignment(Qt.AlignmentFlag.AlignLeft)
-                    cursor.mergeBlockFormat(left)
-                self.headings.append(cursor)
-            block = block.next()
-
-    def place_pictures(self):
-        """Centre pictures that stand alone, or they would move with the edge of the column when it gets wider.
-        A big one inside a paragraph gets a line of its own; many books glue the caption to its side.
-        Qt narrows a wide picture but keeps the height that the book gives it, so forget that height."""
-        document, found = self.page.document(), []
-        block = document.begin()
-        while block.isValid():
-            parts, alone = block.begin(), not block.text().replace("\ufffc", "").strip()
-            while not parts.atEnd():
-                part = parts.fragment()
-                if part.charFormat().isImageFormat():
-                    found.append((part.position(), part.position() + part.length(), part.charFormat().toImageFormat(), alone))
-                parts += 1
-            block = block.next()
-        for first, last, picture, alone in reversed(found):  # from the end, so that the positions stay true
-            width, height = picture.width(), picture.height()
-            if not (width and height):
-                image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(picture.name()))
-                width, height = (image.width(), image.height()) if isinstance(image, QImage) else (0, 0)
-            elif picture.hasProperty(QTextFormat.Property.ImageHeight.value):
-                picture.clearProperty(QTextFormat.Property.ImageHeight.value)
-                cursor = QTextCursor(document)
-                cursor.setPosition(first)
-                cursor.setPosition(last, QTextCursor.MoveMode.KeepAnchor)
-                cursor.setCharFormat(picture)
-            if alone:
-                middle = QTextBlockFormat()
-                middle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-                middle.setTextIndent(0)
-                QTextCursor(document.findBlock(first)).mergeBlockFormat(middle)
-            elif min(width, height) >= self.BIG_PICTURE:
-                self.own_line(first, last)
-
-    def own_line(self, first, last):
-        """Split the paragraph around the picture between the two positions."""
-        document = self.page.document()
-        block = document.findBlock(first)
-        before, after = block.text()[:first - block.position()], block.text()[last - block.position():]
-        plain, left = block.blockFormat(), Qt.AlignmentFlag.AlignLeft
-        cursor = QTextCursor(document)
-        if after.strip():
-            cursor.setPosition(last)
-            for _ in range(len(after) - len(after.lstrip())):  # spaces and line breaks
-                cursor.deleteChar()
-            caption = QTextBlockFormat(plain)
-            if len(after) < 300:  # a caption, not the text of the book
-                caption.setTopMargin(0)
-                caption.setBottomMargin(self.AFTER_CAPTION)
-                caption.setTextIndent(0)
-                if plain.alignment() & Qt.AlignmentFlag.AlignJustify:
-                    caption.setAlignment(left)
-            cursor.insertBlock(caption)
-            self.set_caption(cursor.block(), plain)
-        cursor.setPosition(first)
-        if before.strip():
-            for _ in range(len(before) - len(before.rstrip())):
-                cursor.deletePreviousChar()
-            cursor.insertBlock(plain)
-        line = QTextBlockFormat(plain)
-        line.setTextIndent(0)
-        if after.strip():
-            line.setBottomMargin(6)
-        if plain.alignment() & Qt.AlignmentFlag.AlignJustify:
-            line.setAlignment(left)
-        cursor.setBlockFormat(line)
-
-    def set_caption(self, block, plain):
-        """Small print at the start of the block is a caption; what follows it in the usual size is not."""
-        parts, end = block.begin(), 0
-        while not parts.atEnd():
-            part = parts.fragment()
-            if part.text().strip():
-                if QFontInfo(part.charFormat().font()).pixelSize() >= self.size_:
-                    break
-                end = part.position() + len(part.text().rstrip())
-            parts += 1
-        if not end:
-            return
-        cursor = QTextCursor(self.page.document())
-        cursor.setPosition(end)
-        rest = block.text()[end - block.position():]
-        for _ in range(len(rest) - len(rest.lstrip())):
-            cursor.deleteChar()
-        if rest.strip():
-            cursor.insertBlock(plain)
-        for number, character in enumerate(block.text()):
-            if character == "\u2028":  # line breaks come in the usual size and would push the lines apart
-                cursor.setPosition(block.position() + number)
-                style = cursor.charFormat()
-                cursor.movePosition(QTextCursor.MoveOperation.NextCharacter, QTextCursor.MoveMode.KeepAnchor)
-                cursor.setCharFormat(style)
-        cursor.setPosition(block.position())
-        look = QTextBlockFormat()
-        look.setTopMargin(0)
-        look.setBottomMargin(self.AFTER_CAPTION)
-        look.setTextIndent(0)
-        if plain.alignment() & Qt.AlignmentFlag.AlignJustify:
-            look.setAlignment(Qt.AlignmentFlag.AlignLeft)
-        cursor.mergeBlockFormat(look)
-        cursor.setPosition(block.position() + 1)  # behind the first letter, to have its font
-        self.captions.append(cursor)
-
     def load(self):
         own, chapter = self.settings.get("reader_font") != PUBLISHER, self.page.chapter
         normalize = self.settings.get("reader_normalize", True)
@@ -1473,13 +1497,7 @@ class Reader(QDialog):
         except Exception as error:
             text = "<p>" + html.escape(tr("Tuto část knihy nelze zobrazit: {}").format(explain(error))) + "</p>"
         self.page.document().setDefaultStyleSheet(rules)
-        self.captions, self.headings = [], []
-        self.page.setHtml(without_colors(text, fonts=own))
-        if "<img" in text.lower():
-            self.place_pictures()
-        if normalize:
-            self.find_headings()
-        self.space_lines()
+        self.page.typeset(without_colors(text, fonts=own), normalize)
 
     def publisher_rules(self, chapter):
         """The font rules of the book as a style sheet for Qt, with the fonts that come inside the book loaded."""
@@ -1524,7 +1542,8 @@ class Reader(QDialog):
         current = [i for i, entry in enumerate(self.entries) if entry[1] <= chapter]
         if current:
             self.contents.setCurrentItem(self.items[next((i for i in current if self.entries[i][1:3] == (chapter, anchor)), current[-1])])
-        self.remember()
+        if self.isVisible():  # not while opening: the saved place is still to be shown
+            self.remember()
         self.page.setFocus()
 
     def follow(self, url):
@@ -1590,7 +1609,7 @@ class Detail(QDialog):
         left.addWidget(cover)
         places = self.catalog.places(book["id"])
         if present:
-            first = next((f for f in present if f["id"] == next(iter(places), None)), present[0])
+            first = file_to_open(book, places)
             self.opener = QToolButton(objectName="primary")
             self.opener.setText(open_name(first, first["id"] in places))
             self.opener.setFixedWidth(260)
@@ -1837,8 +1856,14 @@ class Detail(QDialog):
         self.accept()
 
 
+def file_to_open(book, places):
+    """The present file that was read last, or the best one; present files come first."""
+    last = next(iter(places), None)
+    return next((f for f in book["files"] if f["id"] == last and not f["missing"]), book["files"][0])
+
+
 def open_name(file, started=False):
-    if file["format"] in ("epub", "mobi", "azw"):
+    if file["format"] in catalog.IN_APP:
         return (tr("Pokračovat v {}") if started else tr("Číst {}")).format(file["format"].upper())
     return tr("Otevřít {}").format(file["format"].upper())
 
@@ -2064,10 +2089,12 @@ class Window(QMainWindow):
         self.resize(1400, 900)
         self.setMinimumSize(900, 600)
         self.books, self.thread_, self.again, self.retries, self.readers = [], None, False, 0, set()
+        self.forced = set()  # files to read again although they have not changed
+        self.replaced = set()  # files that have changed and may still be open in a reader
         self.collator = QCollator(QLocale())
         self.collator.setNumericMode(True)
         self.collator.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        self.changing_theme, self.folder_items = False, {}
+        self.changing_theme, self.folder_items, self.closed = False, {}, False
         self.model = Books()
         load_fonts()
         self.build()
@@ -2431,9 +2458,7 @@ class Window(QMainWindow):
     def read(self, index):
         if index.isValid():
             book = self.model.rows[index.row()]
-            present = [f for f in book["files"] if not f["missing"]]
-            last = next(iter(self.catalog.places(book["id"])), None)
-            self.open_file(book, next((f for f in present if f["id"] == last), book["files"][0]), self)
+            self.open_file(book, file_to_open(book, self.catalog.places(book["id"])), self)
             self.reload()
 
     def show_menu(self, view, at):
@@ -2484,7 +2509,7 @@ class Window(QMainWindow):
                 cell.setObjectName("cell" if what else "head")
                 cell.setWordWrap(False)
                 grid.addWidget(cell, row, column, 1, 1 if what else 2)
-        dialog.exec()
+        run(dialog)
 
     def choose_library(self):
         if folder := QFileDialog.getExistingDirectory(self, tr("Složka s knihami"), self.catalog.get("library") or ""):
@@ -2497,7 +2522,7 @@ class Window(QMainWindow):
             self.show_detail(self.model.rows[index.row()])
 
     def show_detail(self, book):
-        Detail(self, book).exec()
+        run(Detail(self, book))
         self.reload()
 
     def open_file(self, book, file, parent):
@@ -2505,7 +2530,7 @@ class Window(QMainWindow):
         if not os.path.isfile(path):
             message(parent, tr("Soubor chybí"), path, icon=QMessageBox.Icon.Warning)
             return
-        if file["format"] in ("epub", "mobi", "azw"):
+        if file["format"] in catalog.IN_APP:
             try:
                 reader = Reader(None, book["title"], catalog.open_book(path, file["format"]), self.catalog,
                                 file["id"], self.catalog.places(book["id"]).get(file["id"]), book)
@@ -2530,8 +2555,25 @@ class Window(QMainWindow):
             message(parent, tr("Nelze otevřít"), tr("Windows nemá program pro soubory {}.").format(file["format"].upper()),
                     icon=QMessageBox.Icon.Warning)
 
+    def refresh_readers(self):
+        """Open the new version of a book whose file was replaced while it was being read, in the same place."""
+        for old in [r for r in self.readers if r.file_id in self.replaced and not r.end]:
+            book, file = next(((b, f) for b in self.books for f in b["files"] if f["id"] == old.file_id), (None, None))
+            try:
+                catalog.open_book(file["path"], file["format"]).close()
+            except Exception:  # half copied or broken; what is on screen is still better
+                continue
+            old.remember()
+            others = set(self.readers)
+            self.open_file(book, file, self)
+            for new in self.readers - others:
+                new.restoreGeometry(old.saveGeometry())
+                old.close()
+        self.replaced.clear()
+
     def reader_closed(self, reader):
         self.readers.discard(reader)
+        reader.deleteLater()
         if not QApplication.activeModalWidget():  # closing a dialog reloads the list anyway
             self.reload()
 
@@ -2539,7 +2581,7 @@ class Window(QMainWindow):
         library = lambda: [self.catalog.get(key) or None for key in ("library", "excluded", "levels")]
         before = library()
         # The look is already on screen, the preview has put it there.
-        if Settings(self).exec() and library() != before:
+        if run(Settings(self)) and library() != before:
             self.reload()
             self.scan()
 
@@ -2560,10 +2602,11 @@ class Window(QMainWindow):
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(EDGE, EDGE, EDGE, EDGE)
         layout.addWidget(QPlainTextEdit("\n".join(lines), readOnly=True))
-        dialog.exec()
+        run(dialog)
 
     # ── Scanning ──
     def scan(self, force=()):
+        self.forced |= set(force)
         if self.thread_:
             self.again = True
             return
@@ -2571,7 +2614,8 @@ class Window(QMainWindow):
             self.choose_library()
             return
         self.rescan.setEnabled(False)
-        self.thread_ = Scan(self.folder, force)
+        self.thread_ = Scan(self.folder, self.forced)
+        self.forced = set()
         self.thread_.progress.connect(self.show_progress)
         self.thread_.done.connect(self.scanned)
         self.thread_.start(QThread.Priority.LowPriority)
@@ -2586,6 +2630,9 @@ class Window(QMainWindow):
         self.thread_ = None
         self.bar.hide()
         self.rescan.setEnabled(True)
+        if self.again:  # asked for meanwhile; also after an error, another library may have been chosen
+            self.again = False
+            self.settle.start(SETTLE_MS)
         if isinstance(error, catalog.LibraryUnavailable):
             self.statusBar().showMessage(tr("Složka s knihami není dostupná: {}. Katalog zůstává beze změny.").format(error))
             return
@@ -2609,9 +2656,11 @@ class Window(QMainWindow):
                 self.settle.start(SETTLE_MS)  # do not replace the list under an open dialog, look again later
             else:
                 self.reload()
+        self.replaced |= result["changed"]
+        if not QApplication.activeModalWidget():
+            self.refresh_readers()
         self.retries = self.retries + 1 if result["busy"] else 0
-        if self.again or 0 < self.retries <= 5:
-            self.again = False
+        if 0 < self.retries <= 5:
             self.settle.start(SETTLE_MS)
 
     def watch_more(self):
@@ -2627,6 +2676,9 @@ class Window(QMainWindow):
         return state(self.books) != state(self.catalog.books())
 
     def closeEvent(self, event):
+        if self.closed:  # a second click on the cross while the first one was waiting for the scan
+            return
+        self.closed = True
         for reader in list(self.readers):
             reader.close()
         self.catalog.set("view", {"list": self.as_list.isChecked(), "sort": self.sort_key,
@@ -2644,6 +2696,25 @@ class Window(QMainWindow):
         event.accept()
 
 
+def report_errors(folder):
+    """The application runs without a console, so an unexpected error would leave no trace."""
+    seen = set()
+
+    def report(*error):
+        text = "".join(traceback.format_exception(*error))
+        if text in seen:  # painting can fail many times a second
+            return
+        seen.add(text)
+        try:
+            with open(folder / "errors.log", "a", encoding="utf-8") as log:
+                log.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}\n{text}\n")
+        except OSError:
+            pass
+        QTimer.singleShot(0, lambda: message(None, "Book Catalog", tr("Neočekávaná chyba. Podrobnosti jsou v souboru {}.").format(
+            folder / "errors.log") + f"\n\n{error[0].__name__}: {error[1]}", icon=QMessageBox.Icon.Warning))
+    sys.excepthook = report
+
+
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
@@ -2653,6 +2724,7 @@ def main():
     folder = catalog.data_folder()
     try:
         folder.mkdir(parents=True, exist_ok=True)
+        report_errors(folder)
         lock = QLockFile(str(folder / "app.lock"))
         lock.setStaleLockTime(0)
         if not lock.tryLock(100):
