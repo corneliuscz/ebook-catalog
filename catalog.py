@@ -387,7 +387,7 @@ def css_rules(css):
 # How the styles of a book get to Qt, which knows only a part of CSS: styled() finds out which rules hold for each
 # element and writes the result into it, in units and attributes that Qt understands.
 STYLES = {"text-align", "font-style", "font-weight", "font-variant", "font-size", "text-transform", "letter-spacing",
-          "vertical-align", "list-style-type", "display", "text-indent", "width", "visibility",
+          "vertical-align", "list-style-type", "display", "text-indent", "width", "visibility", "float",
           "border", "border-style", "border-width", "background", "background-color",
           *(f"{space}-{side}" for space in ("margin", "padding") for side in ("top", "right", "bottom", "left"))}
 SIZES = {"xx-small": 0.6, "x-small": 0.75, "small": 0.89, "medium": 1, "large": 1.2, "x-large": 1.5, "xx-large": 2}
@@ -398,6 +398,7 @@ LISTED = {"ul", "ol", "li", "dl", "dt", "dd"}  # their distances above and below
 SPACED = ALIGNED - LISTED - {"td", "th", "body"}  # all their margins come from the book
 ABOVE = {"p": 12, "ul": 12, "ol": 12, "blockquote": 12}  # what Qt leaves above them and below, in pixels
 BOXES = {"div", "section", "aside", "blockquote"}
+BESIDE = 19  # the least width of the text next to a picture in multiples of its size, some 40 letters
 BOX = 0.8  # space between the line of a box and its text in multiples of the text size
 QUOTE = 1.5  # indent of quotations and lists in multiples of the text size
 EMPTY = {"br", "img", "hr", "col", "input", "wbr", "area", "meta", "link", "source"}
@@ -446,6 +447,7 @@ class Element:
         self.above, self.below = ABOVE.get(tag, 0), ABOVE.get(tag, 0)  # space in pixels
         self.rule = None  # width of a line, as an attribute
         self.gap = False  # an invisible line
+        self.beside = parent.beside if parent else 0  # width of the block that text flows around, in pixels
         self.smallest = 0.8 if tag == "table" else parent.smallest if parent else 0.7
         self.box, self.boxed = "", parent is not None and parent.boxed  # tags that draw a box around it; whether it is in one
         self.capitals = ""  # style of the small letters where the book wants small capitals
@@ -545,6 +547,22 @@ class Element:
             self.inset += 2 * BOX * size
             self.box = (f'<table border="1" cellspacing="0" cellpadding="{BOX * size:.0f}" width="100%" '
                         f'style="{"; ".join(outside)}"><tr><td>')
+        # A block a bit too wide gets narrower, a wide one stays on a line of its own.
+        most, wanted = width - BESIDE * size, (distance(found.get("width", "")) or 0) * size
+        if self.tag in {*BOXES, "figure", "img"} and found.get("float") in ("left", "right") and not parent.boxed and (
+                0 < wanted <= 1.25 * most):
+            self.beside, wanted = min(wanted, most), 0
+            self.boxed, self.left, self.below, self.inset = True, 0, 0, width
+            css = [d for d in css if not d.startswith("margin")]
+            self.box = (f'<table border="{int(box)}" cellspacing="0" cellpadding="0" width="{self.beside:.0f}" style="float: {found["float"]}; '
+                        f'margin-top: {0.3 * size:.0f}px; margin-bottom: {0.5 * size:.0f}px; '
+                        f'margin-{"left" if found["float"] == "right" else "right"}: {1.2 * size:.0f}px"><tr><td>')
+        if self.tag == "img" and self.beside:
+            value = found.get("width", "")
+            if value.endswith("%") and wanted:
+                wanted *= self.beside / width
+            wanted = min(wanted or self.beside, self.beside)  # an odd number tells the reader to enlarge it, see width_limit
+            css.append(f"x-beside: 1; max-width: {round(wanted) // 2 * 2 - bool(value)}px")
         self.indent, value = parent.indent, length(found.get("text-indent", ""), self.scale, self.root)
         if value is not None:
             self.indent = min(value, 4) * size
@@ -736,7 +754,17 @@ def styled(text, rules, size, wanted=STYLES, width=600):
             extra = f' align="{"left" if justified_heading else element.align}"'
         if wanted is STYLES and css:
             attributes = with_style(attributes, css)
-        out.append(f"<{piece[2]}{extra}{attributes}>" if extra or css or element.rule else whole)
+        if wanted is STYLES and "float" in attributes:
+            attributes = re.sub(r"(?i)\bfloat(?=\s*:)", "x-float", attributes)  # Qt would leave no space around it
+            extra = extra or " "
+        whole = f"<{piece[2]}{extra}{attributes}>" if extra or css or element.rule else whole
+        if empty and element.box and not any(s[0].hidden for s in stack):  # a picture, it goes before its paragraph
+            around = next((at for at, s in enumerate(stack) if at and s[1] not in BOXES and s[1] not in ("body", "figure")), len(stack))
+            out.insert(stack[around][2] if around < len(stack) else len(out), element.box + whole + END_BOX)
+            for entry in stack[around:]:
+                entry[2] += 1
+            continue
+        out.append(whole)
     if any(s[0].box for s in stack):
         out.append(END_BOX)
     return "".join(out)

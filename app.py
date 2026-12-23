@@ -751,6 +751,8 @@ class Page(QTextBrowser):
         for cursor, width, limit in self.credits:
             edge = max(0, int((room - min(width, limit.value(room))) / 2))
             if cursor.blockFormat().leftMargin() != edge:
+                # Qt lays out a long text bit by bit and a change before the end would leave the rest of it out for good.
+                self.document().documentLayout().documentSize()
                 look = QTextBlockFormat()
                 look.setLeftMargin(edge)
                 cursor.mergeBlockFormat(look)
@@ -834,9 +836,10 @@ class Page(QTextBrowser):
             rows, columns, look = table.rows(), table.columns(), table.format()
             box = rows == columns == 1 and look.border() > 0
             empty = table.firstPosition() == table.lastPosition()
+            beside = look.position() != QTextFrameFormat.Position.InFlow and rows == columns == 1  # text flows around it
             look.setCellSpacing(0)
             look.setBorder(0)
-            if not box:
+            if not box and not beside:
                 look.setTopMargin(0.8 * self.size_)
                 look.setBottomMargin(0.8 * self.size_)
             table.setFormat(look)
@@ -849,8 +852,8 @@ class Page(QTextBrowser):
                 space.setBorder(int(box and not empty))
                 space.setBorderBrush(QColor(self.look["border"]))
                 space.setBorderStyle(solid)
-                space.setPadding(0 if empty else (catalog.BOX if box else 0.6) * self.size_)
-                if not box:
+                space.setPadding(0 if empty or beside and not box else (catalog.BOX if box else 0.6) * self.size_)
+                if not box and not beside:
                     space.setTopPadding(0.3 * self.size_)
                     space.setBottomPadding(0.3 * self.size_)
                     if last < rows:
@@ -1040,6 +1043,8 @@ class Page(QTextBrowser):
                 middle = QTextBlockFormat()
                 middle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
                 middle.setTextIndent(0)
+                middle.setLeftMargin(0)  # else a picture as wide as the column would stick out of it
+                middle.setRightMargin(0)
                 QTextCursor(document.findBlock(first)).mergeBlockFormat(middle)
             elif min(width, height) * min(1, picture.maximumWidth().value(self.column()) / max(1, width)) >= self.BIG_PICTURE:
                 self.own_line(first, last)
@@ -1081,7 +1086,7 @@ class Page(QTextBrowser):
             above.setAlignment(Qt.AlignmentFlag.AlignHCenter)
             QTextCursor(picture).mergeBlockFormat(above)
             for line in lines:
-                credit = len(lines) == 2 and line == lines[0] and len(line.text()) < 60
+                credit = len(lines) == 2 and not QTextCursor(line).currentTable() and line == lines[0] and len(line.text()) < 60
                 look = QTextBlockFormat()
                 look.setTopMargin(0)
                 look.setBottomMargin(self.AFTER_CAPTION if line == lines[-1] else 4)
@@ -1859,6 +1864,8 @@ class Reader(QDialog):
         def limit(tag):
             style = re.search(r"""(?i)\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag[0])
             found = style and width_limit(style[1] or style[2] or "", self.page.size_, self.page.column())
+            if "x-beside" in tag[0]:
+                return tag[0]  # catalog.styled counted it
             return f"{tag[0][:style.end() - 1]}; max-width: {found[1]}{tag[0][style.end() - 1:]}" if found else tag[0]
         return re.sub(r"(?i)<img\b[^<>]*>", limit, text)
 

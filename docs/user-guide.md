@@ -78,7 +78,7 @@ The **Aa** button opens the reading settings: page color, text size, line spacin
 
 **Alignment** sets the usual text: as the book has it, to the left, or justified. Centered text and text on the right stay where the book puts them.
 
-**Normalize** gives all books the same look, repairs badly formatted ones, and is on by default. It aligns headings to the left when the book justifies them, tightens their lines, sets the signature of a quotation on the right, gives MOBI text that is too small or too large its normal size, and hides the sentence “This page intentionally left blank”. Turn it off to see the book the way it was made: with its alignment, paragraph indents and spacing, boxes, separator lines, text sizes, italics, small capitals and numbering. The file is never changed.
+**Normalize** gives all books the same look, repairs badly formatted ones, and is on by default. It aligns headings to the left when the book justifies them, tightens their lines, sets the signature of a quotation on the right, gives MOBI text that is too small or too large its normal size, and hides the sentence “This page intentionally left blank”. Turn it off to see the book the way it was made: with its alignment, paragraph indents and spacing, pictures beside the text, boxes, separator lines, text sizes, italics, small capitals and numbering. The file is never changed.
 
 ### Shortcuts
 

@@ -1454,6 +1454,44 @@ class Windows(Base):
             self.assertFalse(reader.page.captions)  # a cell under a picture is not its caption
         reader.close()
 
+    def test_text_is_laid_out_before_a_credit_moves(self):
+        make_epub(self.lib / "a.epub", body="<p>Slova v řádku.</p>" * 3000)
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        page, missing = reader.page, []
+
+        class Credit:  # whether the end of the text gets lost after a change that comes too early depends on time
+            def blockFormat(self):
+                return app.QTextBlockFormat()
+
+            def mergeBlockFormat(self, look):
+                missing.append(page.document().lastBlock().layout().lineCount() == 0)
+
+        reader.load()
+        page.credits = [(Credit(), 10, app.QTextLength(app.QTextLength.Type.PercentageLength, 100))]
+        page.fit()
+        reader.close()
+        self.assertEqual(missing, [False])
+
+    def test_pictures_beside_the_text(self):
+        css = ("img, .a { width: 100% } .a, .wide, .own { float: right } .a { width: 45% } .wide { width: 80% } .own { width: 30% } "
+               ".h { display: none }")
+        def look(body):
+            text = catalog.styled(body, catalog.css_rules(css), 20, width=600)
+            self.assertEqual(text.count("<table"), text.count("</table>"))
+            return text
+        text = look('<div class="a"><img src="x"/><p>Popisek</p></div><p>Text</p>')
+        self.assertIn('width="220" style="float: right', text)  # 270 would leave too little for the text
+        self.assertIn("max-width: 219px", text)  # odd: as wide as the block
+        self.assertLess(text.index("</table>"), text.index("Text"))
+        self.assertNotIn("<table", look('<div class="wide"><img src="x"/></div><p>Text</p>'))
+        text = look('<p>Dlouhý <b>text <img class="own" src="x"/>dál</b></p>')
+        self.assertTrue(text.startswith("<table"), text)
+        self.assertIn('width="180"', text)
+        self.assertRegex(text, r"</table><p[^>]*>Dlouhý <b>text dál</b></p>")
+        self.assertNotIn("src", look('<div class="h"><p><img class="own" src="x"/></p></div>'))
+        self.assertNotRegex(look('<p><img style="float: left" src="x"/>Text</p>'), r"[ ;\"]float")
+
     def test_click_elsewhere_closes_the_settings(self):
         make_epub(self.lib / "a.epub")
         reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)

@@ -38,6 +38,7 @@ table.lines { border-collapse: collapse; } table.lines td, table.lines th { bord
 td.number { text-align: right; }
 .box { border: 1px solid #888; padding: 1em; margin: 1em 0; background-color: #eee; }
 .left { float: left; width: 30%; margin-right: 1em; } .right { float: right; width: 30%; margin-left: 1em; }
+.side { float: right; width: 45%; } .side img { width: 100%; } .broad { width: 70%; } .note { font-size: .8em; text-indent: 0; }
 .full img { width: 100%; } .full figcaption { font-weight: bold; font-size: .8em; text-align: center; }
 .drop:first-letter { font-size: 3em; float: left; }
 .hidden { display: none; }
@@ -74,7 +75,9 @@ PARTS = [
     ("Kód", "<p>V textu <code>print(x)</code>.</p><pre>def soucet(a, b):\n    return a + b  # odsazeno mezerami</pre>"),
     ("Obrázky", f'<p>{LONG}</p><figure class="full"><img src="wide.png"/><figcaption>Popisek přes celou šířku</figcaption></figure>'
                 f'<p>{LONG}</p><p><img src="small.png"/></p><p>Malý v textu <img src="icon.png"/> zůstane na řádku.</p>'),
-    ("Obtékání", f'<p><img class="left" src="small.png"/>Vlevo. {LONG * 2}</p><p><img class="right" src="small.png"/>Vpravo. {LONG * 2}</p>'),
+    ("Obtékání", f'<p><img class="left" src="small.png"/>Vlevo. {LONG * 2}</p><p><img class="right" src="small.png"/>Vpravo. {LONG * 2}</p>'
+                 f'<div class="side"><img src="small.png"/><p class="note">Popisek plovoucího bloku, který má dva řádky.</p></div><p>Blok. {LONG * 3}</p>'
+                 f'<div class="side broad"><img src="small.png"/></div><p>Moc široký. {LONG}</p>'),
     ("Iniciála", f'<p class="drop">Iniciála. {LONG}</p>'),
     ("Skryté", '<p>Vidět.</p><p class="hidden">NEVIDĚT</p>'),
     ("Rozbité styly", f'<p class="tiny">Drobné. {LONG}</p><p class="outside">Mimo stránku.</p><p class="far">Daleko vpravo.</p>'),
