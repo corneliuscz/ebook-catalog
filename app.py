@@ -210,6 +210,27 @@ def repaint_title_bars():
                 send(int(window.winId()), 0x86, state, 0)  # WM_NCACTIVATE
 
 
+def show_painted(window):
+    """Windows shows a new window white until its first paint, so keep it hidden from the screen until then."""
+    if QApplication.platformName() != "windows":
+        window.show()
+        return
+    handle = ctypes.c_void_p(int(window.winId()))
+
+    def cloak(on):
+        ctypes.WinDLL("dwmapi").DwmSetWindowAttribute(handle, 13, ctypes.byref(ctypes.c_int(on)), 4)  # DWMWA_CLOAK
+
+    def reveal():
+        if window.isVisible() and not window.windowHandle().isExposed():
+            QTimer.singleShot(5, window, reveal)  # Windows has not asked for the first paint yet
+        else:
+            cloak(False)
+
+    cloak(True)
+    window.show()
+    reveal()
+
+
 def folded(text):
     """Lower case without accents, so that 'capek' finds 'Čapek'."""
     return "".join(c for c in unicodedata.normalize("NFKD", (text or "").casefold()) if not unicodedata.combining(c))
@@ -259,6 +280,21 @@ def label(text="", muted=False):
     if muted:
         widget.setObjectName("muted")
     return widget
+
+
+class Heading(QLabel):
+    """The title of a book. Only rich text can bring the lines closer, so the title is escaped."""
+
+    def __init__(self, title):
+        super().__init__(objectName="heading", textFormat=Qt.TextFormat.RichText, wordWrap=True)
+        self.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.setText(title)
+
+    def heightForWidth(self, width):
+        return super().heightForWidth(width) + 5  # the closer lines would cut off the bottom of p and y, centred ones too
+
+    def setText(self, title):
+        super().setText(f'<p style="line-height:87%">{html.escape(title)}</p>')  # 1.3 of the font size, Literata has 1.5
 
 
 def explain(error):
@@ -806,8 +842,7 @@ class Reader(QDialog):
             cover.setPixmap(picture)
             strip.setFixedWidth(picture.width())
         strip.setVisible(bool(picture))
-        title, author = label(self.entry["title"]), label(self.entry["author"] or "Neznámý autor", muted=True)
-        title.setObjectName("heading")
+        title, author = Heading(self.entry["title"]), label(self.entry["author"] or "Neznámý autor", muted=True)
         note = label(f"Označeno jako přečtené. Přečtených knih v katalogu: {self.settings.count_read()}", muted=True)
         self.stars, stars = star_buttons(self.rate), QHBoxLayout()
         show_stars(self.stars, self.entry["rating"])
@@ -827,7 +862,7 @@ class Reader(QDialog):
         column.setContentsMargins(24, 24, 24, 24)
         column.setSpacing(0)
         column.addStretch()
-        for item, space in ((cover, 0), (strip, 24), (title, 4), (author, 20), (label("Jak se vám líbila?"), 2),
+        for item, space in ((cover, 0), (strip, 24), (title, 2), (author, 20), (label("Jak se vám líbila?"), 2),
                             (stars, 20), (note, 16), (buttons, 0)):
             if isinstance(item, QHBoxLayout):
                 column.addLayout(item)
@@ -1229,8 +1264,7 @@ class Detail(QDialog):
             left.addWidget(self.opener)
         left.addStretch()
 
-        self.heading, self.byline = label(book["title"]), label(book["author"] or "Neznámý autor")
-        self.heading.setObjectName("heading")
+        self.heading, self.byline = Heading(book["title"]), label(book["author"] or "Neznámý autor")
         self.byline.setObjectName("author")
         self.title, self.author = QLineEdit(book["title"]), QLineEdit(book["author"] or "")
         self.title.setPlaceholderText("Prázdné = název ze souboru")
@@ -1271,7 +1305,7 @@ class Detail(QDialog):
         edit = icon_button("pencil", "Upravit název a autora", checkable=True)
         edit.toggled.connect(self.edit_names)
         names = QVBoxLayout()
-        names.setSpacing(4)
+        names.setSpacing(0)  # title lines, author and the line below are all 14 pixels apart
         for widget in (self.heading, self.byline, self.fields):
             names.addWidget(widget)
         top_line = QHBoxLayout()
@@ -1282,7 +1316,7 @@ class Detail(QDialog):
         right = QVBoxLayout()
         right.setSpacing(0)
         right.addLayout(top_line)
-        right.addSpacing(4)
+        right.addSpacing(5)
         right.addWidget(label(" · ".join(filter(None, info)), muted=True))
         right.addSpacing(14)
         right.addLayout(row)
@@ -2141,7 +2175,7 @@ class Window(QMainWindow):
                 reader.finished.connect(lambda: self.reader_closed(reader))
                 if isinstance(parent, QDialog):
                     parent.accept()  # a modal detail would block the reader
-                reader.show()
+                show_painted(reader)
                 return
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
             message(parent, "Nelze otevřít", f"Windows nemá program pro soubory {file['format'].upper()}.",
@@ -2278,5 +2312,5 @@ def main():
     except Exception as error:
         message(None, "Book Catalog", f"Aplikaci se nepodařilo spustit.\n\n{error}", icon=QMessageBox.Icon.Critical)
         return 1
-    window.show()
+    show_painted(window)
     return app.exec()

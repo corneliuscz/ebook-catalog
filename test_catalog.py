@@ -474,7 +474,8 @@ class Windows(Base):
         detail.accept()
         window.reload()
         self.assertEqual((window.books[0]["notes"], window.books[0]["rating"]), ("rychlá poznámka", 4))
-        for widget in detail.findChildren(QLabel):
+        self.assertIn("A &lt;img src=", detail.heading.text())  # the only rich text, so it has to be escaped
+        for widget in set(detail.findChildren(QLabel)) - {detail.heading}:
             self.assertTrue(widget.pixmap() or widget.textFormat() == Qt.TextFormat.PlainText or widget.text() in
                             ("Název", "Autor", "Stav", "Hodnocení"), widget.text())
 
