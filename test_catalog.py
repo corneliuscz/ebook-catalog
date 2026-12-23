@@ -1,4 +1,5 @@
 """Run with: .venv\\Scripts\\python -m unittest"""
+import ast
 import hashlib
 import os
 import pathlib
@@ -8,11 +9,12 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
 import zipfile
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PySide6.QtCore import QBuffer, QEventLoop, QIODevice, QPoint, QPointF, Qt, QTimer, QUrl
+from PySide6.QtCore import QBuffer, QEventLoop, QIODevice, QPoint, QPointF, Qt, QTimer, QTranslator, QUrl
 from PySide6.QtGui import QAccessible, QColor, QImage, QTextDocument, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLabel, QToolButton, QWidget
@@ -92,6 +94,7 @@ class Base(unittest.TestCase):
         self.cat = catalog.Catalog(self.data)
         self.addCleanup(lambda: self.cat.close())
         self.cat.set("library", str(self.lib))
+        self.cat.set("language", "cs")  # the tests read the texts
 
     def scan(self):
         result = self.cat.scan()
@@ -446,6 +449,47 @@ class Contents(Base):
         self.assertIsNone(self.cat.books()[0]["year"])
         self.cat.update(book["id"], author="Čapek, Karel")  # what the user typed is never changed
         self.assertEqual(self.cat.books()[0]["author"], "Čapek, Karel")
+
+
+class Translations(Base):
+    def test_every_text_has_a_translation(self):
+        used = set()
+        for module in (app, catalog):
+            for node in ast.walk(ast.parse(pathlib.Path(module.__file__).read_text("utf-8"))):
+                if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("tr", "QT_TR_NOOP"):
+                    used.update(n.value for n in node.args if isinstance(n, ast.Constant))
+        sources = list((app.HERE / "lang").glob("*.ts"))
+        self.assertTrue(sources)
+        for path in sources:
+            compiled = QTranslator()
+            self.assertTrue(compiled.load(str(path.with_suffix(".qm"))))
+            texts = {m.findtext("source"): m.findtext("translation") for m in ET.parse(path).iter("message")}
+            self.assertEqual(used, set(texts), "run lupdate, see README")
+            for text, translation in texts.items():
+                self.assertTrue(translation, text)
+                self.assertEqual(text.count("{}"), translation.count("{}"), text)
+                self.assertEqual(compiled.translate("", text), translation, "run lrelease, see README")
+
+    def test_language_from_the_settings(self):
+        self.addCleanup(app.set_language, "cs")
+        self.cat.set("language", "en")
+        window = app.Window(self.data)
+        self.addCleanup(window.close)
+        self.assertEqual((window.sort.text(), window.clear.text()), ("Title: A–Z", "Clear filters"))
+        self.assertEqual(app.explain("ValueError: soubor uvnitř knihy je příliš velký: a.xhtml"),
+                         "A file inside the book is too large: a.xhtml.")
+        settings = app.Settings(window)
+        self.assertEqual(settings.language.currentText(), "English")
+        settings.language.setCurrentIndex(settings.language.findData("cs"))
+        settings.save()
+        self.assertEqual(self.cat.get("language"), "cs")
+
+    def test_system_language_falls_back_to_english(self):
+        self.addCleanup(app.set_language, "cs")
+        for names, text in ((["cs-CZ"], "Hledat"), (["de-DE", "en-US"], "Search"), (["ja-JP"], "Search")):
+            with mock.patch.object(app.QLocale, "system", return_value=mock.Mock(uiLanguages=lambda: names)):
+                app.set_language("system")
+            self.assertEqual(app.tr("Hledat"), text)
 
 
 class Windows(Base):

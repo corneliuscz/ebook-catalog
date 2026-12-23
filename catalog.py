@@ -17,7 +17,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
+from PySide6.QtCore import QT_TR_NOOP, QBuffer, QCoreApplication, QByteArray, QIODevice, QSize, Qt
 from PySide6.QtGui import QImage, QImageReader, QPainter
 
 # Order in which a book's formats are opened and their metadata preferred.
@@ -28,6 +28,11 @@ STATUSES = ["unread", "reading", "read"]
 FIELDS = ["title", "author", "series", "series_index", "publisher", "year", "language", "description"]
 
 MB = 1 << 20
+
+
+def tr(text):
+    """The text in the chosen language; see README for how to add one."""
+    return QCoreApplication.translate("", text)
 COVER_SIZE = QSize(330, 480)
 COVER_NAMES = ("cover.jpg", "cover.jpeg", "cover.png")
 MAX_COVER = 30 << 20
@@ -137,7 +142,7 @@ def zip_read(archive, name, limit):
     with archive.open(name) as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
-        raise ValueError(f"{name} je příliš velký")
+        raise ValueError(QT_TR_NOOP("soubor uvnitř knihy je příliš velký") + f": {name}")
     return data
 
 
@@ -224,7 +229,7 @@ class Epub:
         spine = [attr(e, "idref") for e in self.package.iter() if local(e) == "itemref"]
         self.chapters = [n for n in (self.locate(self.opf, by_id[r]) for r in spine if r in by_id) if n]
         if not self.chapters:
-            raise ValueError("v knize není žádný čitelný text")
+            raise ValueError(QT_TR_NOOP("v knize není žádný čitelný text"))
 
     def contents(self):
         """[(title, chapter, anchor, level)]: the EPUB 3 navigation, or the older NCX."""
@@ -254,7 +259,7 @@ class Epub:
                     continue
                 if entries:
                     return entries
-        return [(f"Část {i + 1}", i, "", 0) for i in range(len(self.chapters))]
+        return [(tr("Část {}").format(i + 1), i, "", 0) for i in range(len(self.chapters))]
 
     def html(self, index):
         return body_html(self.text(index))
@@ -383,7 +388,7 @@ class Mobi:
         try:
             head = self.file.read(78)
             if head[60:68] not in (b"BOOKMOBI", b"TEXtREAd"):
-                raise ValueError("soubor není kniha MOBI, jen má její příponu")
+                raise ValueError(QT_TR_NOOP("soubor není kniha MOBI, jen má její příponu"))
             count = struct.unpack_from(">H", head, 76)[0]
             table = self.file.read(count * 8)
             self.offsets = [struct.unpack_from(">L", table, i * 8)[0] for i in range(count)]
@@ -409,7 +414,7 @@ class Mobi:
     def record(self, index):
         start, end = self.offsets[index], self.offsets[index + 1]
         if not 0 <= end - start <= 64 * MB:
-            raise ValueError("soubor je poškozený")
+            raise ValueError(QT_TR_NOOP("soubor je poškozený"))
         self.file.seek(start)
         return self.file.read(end - start)
 
@@ -454,7 +459,7 @@ class Mobi:
         if self.encryption:
             raise Protected
         if self.version >= 8:
-            raise ValueError("formát AZW3 aplikace neumí zobrazit")
+            raise ValueError(QT_TR_NOOP("formát AZW3 aplikace neumí zobrazit"))
         flags = struct.unpack_from(">H", self.head, 242)[0] if self.header_length >= 228 else 0
         if self.compression == 1:
             unpack = bytes
@@ -464,13 +469,13 @@ class Mobi:
             first, count = self.u32(112), self.u32(116)
             unpack = Huffman([self.record(first + i) for i in range(count)]).unpack
         else:
-            raise ValueError("neznámý způsob komprese")
+            raise ValueError(QT_TR_NOOP("neznámý způsob komprese"))
         text, size = [], 0
         for i in range(1, self.text_records + 1):
             text.append(unpack(strip_trailing(self.record(i), flags)))
             size += len(text[-1])
             if size > 64 * MB:
-                raise ValueError("text knihy je příliš velký")
+                raise ValueError(QT_TR_NOOP("text knihy je příliš velký"))
         text = b"".join(text)
         # Links are byte offsets into the text; turn the targets into named anchors.
         targets = sorted({int(n) for n in re.findall(rb"""filepos=["']?(\d+)""", text)})
@@ -485,11 +490,11 @@ class Mobi:
         parts = re.split(r"(?i)<mbp:pagebreak\b[^>]*>(?:</mbp:pagebreak>)?", body_html(text.decode(self.encoding, "replace")))
         self.chapters = [p for p in parts if re.search(r"(?i)<img\b", p) or plain_text(p)]
         if not self.chapters:
-            raise ValueError("v knize není žádný čitelný text")
+            raise ValueError(QT_TR_NOOP("v knize není žádný čitelný text"))
 
     def contents(self):
         """MOBI has no reliable list of chapters, so take the first line of each part."""
-        lines = ((plain_text(chapter) or "Obrázek").split("\n")[0] for chapter in self.chapters)
+        lines = ((plain_text(chapter) or tr("Obrázek")).split("\n")[0] for chapter in self.chapters)
         return [(line if len(line) <= 60 else line[:59] + "…", i, "", 0) for i, line in enumerate(lines)]
 
     def html(self, index):
@@ -544,7 +549,7 @@ def palmdoc_unpack(data):
             i += 1
             distance = pair >> 3 & 0x7FF
             if not 0 < distance <= len(out):
-                raise ValueError("text knihy je poškozený")
+                raise ValueError(QT_TR_NOOP("text knihy je poškozený"))
             for _ in range((pair & 7) + 3):
                 out.append(out[-distance])
     return bytes(out)
@@ -556,7 +561,7 @@ class Huffman:
     def __init__(self, records):
         huff = records[0]
         if huff[:4] != b"HUFF":
-            raise ValueError("soubor je poškozený")
+            raise ValueError(QT_TR_NOOP("soubor je poškozený"))
         table1, table2 = struct.unpack_from(">LL", huff, 8)
         self.quick = struct.unpack_from(">256L", huff, table1)
         limits = struct.unpack_from(">64L", huff, table2)
@@ -566,7 +571,7 @@ class Huffman:
         self.phrases = []
         for record in records[1:]:
             if record[:4] != b"CDIC":
-                raise ValueError("soubor je poškozený")
+                raise ValueError(QT_TR_NOOP("soubor je poškozený"))
             total, bits = struct.unpack_from(">LL", record, 8)
             for i in range(min(1 << min(bits, 16), total - len(self.phrases))):
                 start = 16 + struct.unpack_from(">H", record, 16 + i * 2)[0]
@@ -575,7 +580,7 @@ class Huffman:
 
     def unpack(self, data, depth=0):
         if depth > 20:
-            raise ValueError("soubor je poškozený")
+            raise ValueError(QT_TR_NOOP("soubor je poškozený"))
         bits, left, out, size = int.from_bytes(data + bytes(8), "big"), len(data) * 8, [], 0
         shift = left + 32
         while left > 0:
@@ -583,7 +588,7 @@ class Huffman:
             entry = self.quick[code >> 24]
             length = entry & 31
             if not length:
-                raise ValueError("text knihy je poškozený")
+                raise ValueError(QT_TR_NOOP("text knihy je poškozený"))
             if entry & 0x80:
                 high = ((entry >> 8) + 1 << 32 - length) - 1
             else:
@@ -602,7 +607,7 @@ class Huffman:
             out.append(phrase)
             size += len(phrase)
             if size > 16 * MB:
-                raise ValueError("text knihy je příliš velký")
+                raise ValueError(QT_TR_NOOP("text knihy je příliš velký"))
         return b"".join(out)
 
 
@@ -652,7 +657,7 @@ class Helper:
             return self.pool.submit(function, argument).result(timeout=PDF_TIMEOUT)
         except (TimeoutError, concurrent.futures.BrokenExecutor) as error:
             self.close()
-            raise ValueError("soubor se nepodařilo přečíst včas") from error
+            raise ValueError(QT_TR_NOOP("soubor se nepodařilo přečíst včas")) from error
 
     def close(self):
         if self.pool:
@@ -748,12 +753,12 @@ def prepare(folder):
     if database.exists() and not healthy(database):
         damaged = folder / f"books.damaged-{datetime.datetime.now():%Y%m%d-%H%M%S}.db"
         set_aside(database, damaged)
-        warning = f"Databáze byla poškozená. Odložena jako {damaged.name}."
+        warning = tr("Databáze byla poškozená. Odložena jako {}.").format(damaged.name)
     if not database.exists() and backup.exists() and healthy(backup):
         # A leftover journal of the old database must never be replayed into the restored one.
         set_aside(database, folder / f"books.leftover-{datetime.datetime.now():%Y%m%d-%H%M%S}.db")
         copy_database(backup, database)
-        warning = (warning or "Databáze chyběla.") + " Katalog je obnovený z poslední zálohy."
+        warning = (warning or tr("Databáze chyběla.")) + " " + tr("Katalog je obnovený z poslední zálohy.")
     elif database.exists():
         partial = folder / "books.bak.tmp"
         partial.unlink(missing_ok=True)
@@ -1108,8 +1113,8 @@ class Catalog:
         safe = lambda v: "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v
         with open(path, "w", encoding="utf-8-sig", newline="") as file:
             writer = csv.writer(file)
-            writer.writerow(["Název", "Autor", "Série", "Díl", "Rok", "Vydavatel", "Formáty", "Složka",
-                             "Velikost (B)", "Hodnocení", "Stav", "Poznámka", "Soubory"])
+            writer.writerow([tr("Název"), tr("Autor"), tr("Série"), tr("Díl"), tr("Rok"), tr("Vydavatel"), tr("Formáty"), tr("Složka"),
+                             tr("Velikost (B)"), tr("Hodnocení"), tr("Stav"), tr("Poznámka"), tr("Soubory")])
             for b in self.books():
                 writer.writerow(map(safe, [b["title"], b["author"], b["series"], b["series_index"], b["year"], b["publisher"],
                                            ", ".join(b["formats"]), b["folder"], b["size"], b["rating"], b["status"], b["notes"],

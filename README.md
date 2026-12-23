@@ -57,6 +57,18 @@ Vše je v `%APPDATA%\BookCatalog`: `books.db` (katalog), `books.bak.db` (záloha
 
 Závislosti jsou zamčené v `uv.lock` včetně kontrolních součtů. Instalují se jen hotové balíčky (wheel) starší než 14 dní. Aktualizace je vždy ruční: změnit verzi v `pyproject.toml`, spustit `uv lock`, `uv sync` a testy.
 
+## Jazyky
+
+Jazyk se vybírá v Nastavení, změna se projeví po příštím spuštění. Texty v kódu jsou česky, překlady jsou ve složce `lang`. Po změně textu v kódu, nebo pro nový jazyk (místo `en` například `de`):
+
+```
+.venv\Scripts\pyside6-lupdate app.py catalog.py -ts lang/en.ts -source-language cs -target-language en -locations none -no-obsolete
+.venv\Scripts\pyside6-linguist lang/en.ts
+.venv\Scripts\pyside6-lrelease lang/en.ts -qm lang/en.qm
+```
+
+První příkaz doplní nové texty, druhý otevře editor překladů a třetí překlad připraví pro aplikaci. Text „Čeština“ se překládá jako vlastní název jazyka, třeba „Deutsch“. Znaky `{}` musí v překladu zůstat. Testy hlídají, že nic nechybí.
+
 ## Licence
 
 Kód je pod licencí MIT, viz [LICENSE](LICENSE). Autorem původní aplikace je shanteshpatil.

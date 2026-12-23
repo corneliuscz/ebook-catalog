@@ -10,8 +10,9 @@ import subprocess
 import sys
 import unicodedata
 
-from PySide6.QtCore import (QAbstractTableModel, QCollator, QItemSelectionModel, QFile, QFileSystemWatcher, QLocale, QLockFile, QModelIndex,
-                            QEasingCurve, QPoint, QPropertyAnimation, QSignalBlocker, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl,
+from PySide6.QtCore import (QT_TR_NOOP, QAbstractTableModel, QCollator, QItemSelectionModel, QFile, QFileSystemWatcher,
+                            QLibraryInfo, QLocale, QLockFile, QModelIndex,
+                            QEasingCurve, QPoint, QPropertyAnimation, QSignalBlocker, QRect, QRectF, QSize, Qt, QThread, QTimer, QTranslator, QUrl,
                             QVariantAnimation, Signal)
 from PySide6.QtGui import (QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QFontInfo, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath,
                            QPixmap, QPixmapCache, QShortcut, QTextBlockFormat, QTextCursor, QTextDocument, QTextFormat)
@@ -22,27 +23,31 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
                                QTableView, QTextBrowser, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import catalog
+from catalog import tr
 
 HERE = pathlib.Path(__file__).parent
 BADGES = {"epub": ("#dcfce7", "#166534"), "pdf": ("#fee2e2", "#991b1b"), "mobi": ("#dbeafe", "#1e40af"),
           "docx": ("#ede9fe", "#5b21b6")}
 KINDLE_BADGE = ("#fef3c7", "#92400e")
-STATUS_NAMES = {"unread": "Nepřečteno", "reading": "Rozečteno", "read": "Přečteno"}
+# Texts up here are only marked for translation, tr() is called where they are shown.
+STATUS_NAMES = {"unread": QT_TR_NOOP("Nepřečteno"), "reading": QT_TR_NOOP("Rozečteno"), "read": QT_TR_NOOP("Přečteno")}
 PUBLISHER = "publisher"  # reader_font: whatever the book asks for
 SERIF, SANS = ("Literata", "Vollkorn", "Georgia"), ("Source Sans 3", "Segoe UI")
 EDGE = 20  # margin of dialogs
 SETTLE_MS = 3000  # wait for copying to finish before looking at a changed folder
 # key: (name, ascending, descending, start with descending)
-SORTS = {"title": ("Název", "A–Z", "Z–A", False), "author": ("Autor", "A–Z", "Z–A", False),
-         "year": ("Rok", "od nejstarších", "od nejnovějších", True),
-         "rating": ("Hodnocení", "od nejnižšího", "od nejvyššího", True),
-         "size": ("Velikost", "od nejmenších", "od největších", True),
-         "added": ("Přidáno", "od nejstarších", "od nejnovějších", True)}
-COLUMNS = [("Název", "title"), ("Autor", "author"), ("Rok", "year"), ("Formáty", None), ("Stav", None),
-           ("Kategorie", None), ("Velikost", "size"), ("Hodnocení", "rating")]
+SORTS = {"title": (QT_TR_NOOP("Název"), QT_TR_NOOP("A–Z"), QT_TR_NOOP("Z–A"), False),
+         "author": (QT_TR_NOOP("Autor"), QT_TR_NOOP("A–Z"), QT_TR_NOOP("Z–A"), False),
+         "year": (QT_TR_NOOP("Rok"), QT_TR_NOOP("od nejstarších"), QT_TR_NOOP("od nejnovějších"), True),
+         "rating": (QT_TR_NOOP("Hodnocení"), QT_TR_NOOP("od nejnižšího"), QT_TR_NOOP("od nejvyššího"), True),
+         "size": (QT_TR_NOOP("Velikost"), QT_TR_NOOP("od nejmenších"), QT_TR_NOOP("od největších"), True),
+         "added": (QT_TR_NOOP("Přidáno"), QT_TR_NOOP("od nejstarších"), QT_TR_NOOP("od nejnovějších"), True)}
+COLUMNS = [(QT_TR_NOOP("Název"), "title"), (QT_TR_NOOP("Autor"), "author"), (QT_TR_NOOP("Rok"), "year"),
+           (QT_TR_NOOP("Formáty"), None), (QT_TR_NOOP("Stav"), None), (QT_TR_NOOP("Kategorie"), None),
+           (QT_TR_NOOP("Velikost"), "size"), (QT_TR_NOOP("Hodnocení"), "rating")]
 
 NUMERIC = ("year", "size")
-SHORTCUTS = """Knihovna
+SHORTCUTS = QT_TR_NOOP("""Knihovna
 Ctrl+F\tHledat
 F5\tNačíst knihovnu
 Enter\tPodrobnosti knihy
@@ -52,7 +57,7 @@ Ctrl+A\tVybrat všechny knihy
 Pravé tlačítko\tNabídka pro vybrané knihy
 Ve čtečce
 Ctrl+← a Ctrl+→\tPředchozí a další část
-Ctrl++, Ctrl+−, Ctrl+0\tVelikost písma"""
+Ctrl++, Ctrl+−, Ctrl+0\tVelikost písma""")
 
 # Neutral greys; the green is left for what is active: buttons, progress, the chosen item.
 LIGHT = {"window": "#ffffff", "side": "#fbfbfa", "field": "#ffffff", "button": "#f5f5f4", "hover": "#eaeae8",
@@ -174,6 +179,31 @@ def load_fonts():
         QFontDatabase.addApplicationFont(str(path))
 
 
+def languages():
+    """Code and own name of Czech, in which the texts are written, and of every translation in the lang folder."""
+    names, own_name = {"cs": "Čeština"}, QT_TR_NOOP("Čeština")  # a translation puts its own name there
+    for path in sorted((HERE / "lang").glob("*.qm")):
+        translator = QTranslator()
+        if translator.load(str(path)):
+            names[path.stem] = translator.translate("", own_name) or path.stem
+    return names
+
+
+def set_language(code):
+    """code: "system" or a key of languages(). Windows opened before keep their texts."""
+    application, known = QApplication.instance(), languages()
+    if code not in known:
+        code = next((c for c in (name.split("-")[0] for name in QLocale.system().uiLanguages()) if c in known), "en")
+    for old in application.findChildren(QTranslator):
+        application.removeTranslator(old)
+        old.deleteLater()
+    qt_texts = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)  # Yes, No and the like
+    for name, folder in ((f"qtbase_{code}.qm", qt_texts), (f"{code}.qm", str(HERE / "lang"))):
+        translator = QTranslator(application)
+        if translator.load(name, folder):
+            application.installTranslator(translator)
+
+
 def theme_files(folder):
     """The user's own Qt style sheets."""
     return sorted((pathlib.Path(folder) / "themes").glob("*.qss"))
@@ -237,7 +267,7 @@ def folded(text):
 
 
 def size_text(size):
-    return f"{size / 1024:.0f} KB" if size < 1 << 20 else f"{size / (1 << 20):.1f} MB".replace(".", ",")
+    return f"{size / 1024:.0f} KB" if size < 1 << 20 else f"{size / (1 << 20):.1f} MB".replace(".", QLocale().decimalPoint())
 
 
 def stars(rating):
@@ -247,7 +277,7 @@ def stars(rating):
 
 def status_text(book):
     """For screen readers, which cannot see the progress bar."""
-    name = STATUS_NAMES[book["status"]]
+    name = tr(STATUS_NAMES[book["status"]])
     return f"{name} {max(1, int(book['progress'] * 100))} %" if book["progress"] else name
 
 
@@ -258,7 +288,7 @@ def draw_progress(painter, track, book, back, color):
 
 
 def star_buttons(rate):
-    buttons = [QToolButton(objectName="star", accessibleName=f"Hodnocení {number} z 5") for number in range(1, 6)]
+    buttons = [QToolButton(objectName="star", accessibleName=tr("Hodnocení {} z 5").format(number)) for number in range(1, 6)]
     for number, button in enumerate(buttons, 1):
         button.setFixedWidth(36)
         button.clicked.connect(lambda _=False, n=number: rate(n))
@@ -269,7 +299,7 @@ def show_stars(buttons, rating):
     for number, button in enumerate(buttons, 1):
         button.setText("•" if not rating else "★" if number <= rating else "☆")
         button.setStyleSheet("" if rating else f"color: {colors['muted']};")
-        button.setAccessibleDescription(f"Nyní {rating} z 5" if rating else "Zatím bez hodnocení")
+        button.setAccessibleDescription(tr("Nyní {} z 5").format(rating) if rating else tr("Zatím bez hodnocení"))
 
 
 def label(text="", muted=False):
@@ -302,12 +332,14 @@ def explain(error):
     text = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
     kind, _, detail = text.partition(": ")
     if kind == "ValueError":  # our own, already readable
-        return detail[:1].upper() + detail[1:] + "."
-    known = {"PermissionError": "Soubor používá jiný program, nebo k němu nemáte přístup. Zavřete ho tam a zkuste to znovu.",
-             "FileNotFoundError": "Soubor nebo složka teď nejsou dostupné. Zkontrolujte, jestli je disk připojený.",
-             "OSError": "Disk neodpovídá nebo je plný. Zkontrolujte připojení a volné místo.",
-             "OperationalError": "Katalog se teď nepodařilo otevřít nebo uložit. Zkuste to za chvíli znovu."}
-    return known.get(kind, "Soubor je poškozený nebo neúplný. Zkuste ho stáhnout znovu.") + f"\n\nPodrobnosti: {text}"
+        text, colon, rest = detail.partition(": ")
+        text = tr(text) + colon + rest
+        return text[:1].upper() + text[1:] + "."
+    known = {"PermissionError": tr("Soubor používá jiný program, nebo k němu nemáte přístup. Zavřete ho tam a zkuste to znovu."),
+             "FileNotFoundError": tr("Soubor nebo složka teď nejsou dostupné. Zkontrolujte, jestli je disk připojený."),
+             "OSError": tr("Disk neodpovídá nebo je plný. Zkontrolujte připojení a volné místo."),
+             "OperationalError": tr("Katalog se teď nepodařilo otevřít nebo uložit. Zkuste to za chvíli znovu.")}
+    return known.get(kind, tr("Soubor je poškozený nebo neúplný. Zkuste ho stáhnout znovu.")) + "\n\n" + tr("Podrobnosti: {}").format(text)
 
 
 def message(parent, title, text, buttons=QMessageBox.StandardButton.Ok, icon=QMessageBox.Icon.Information,
@@ -338,7 +370,7 @@ class Books(QAbstractTableModel):
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if role == Qt.ItemDataRole.DisplayRole and orientation == Qt.Orientation.Horizontal:
-            return COLUMNS[section][0]
+            return tr(COLUMNS[section][0])
         if role == Qt.ItemDataRole.TextAlignmentRole and orientation == Qt.Orientation.Horizontal:
             side = Qt.AlignmentFlag.AlignRight if COLUMNS[section][1] in NUMERIC else Qt.AlignmentFlag.AlignLeft
             return side | Qt.AlignmentFlag.AlignVCenter
@@ -346,8 +378,8 @@ class Books(QAbstractTableModel):
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         book = self.rows[index.row()]
         if role == Qt.ItemDataRole.DisplayRole:
-            return [book["title"] + (" (chybí)" if book["missing"] else ""), book["author"] or "", str(book["year"] or ""),
-                    ", ".join(book["formats"]).upper(), STATUS_NAMES[book["status"]] if book["status"] != "unread" else "",
+            return [book["title"] + (" " + tr("(chybí)") if book["missing"] else ""), book["author"] or "", str(book["year"] or ""),
+                    ", ".join(book["formats"]).upper(), tr(STATUS_NAMES[book["status"]]) if book["status"] != "unread" else "",
                     book["category"].replace(os.sep, " / "),
                     size_text(book["size"]), stars(book["rating"])][index.column()]
         if role == Qt.ItemDataRole.TextAlignmentRole and COLUMNS[index.column()][1] in NUMERIC:
@@ -355,9 +387,9 @@ class Books(QAbstractTableModel):
         if role == Qt.ItemDataRole.ForegroundRole and COLUMNS[index.column()][1] == "rating":
             return QColor(colors["star" if book["rating"] else "muted"])
         if role == Qt.ItemDataRole.AccessibleTextRole and index.column() == 0:  # stands for the whole card
-            return ", ".join([book["title"], book["author"] or "neznámý autor", *book["formats"],
-                              "soubor chybí" if book["missing"] else status_text(book),
-                              f"hodnocení {book['rating']} z 5" if book["rating"] else "bez hodnocení"])
+            return ", ".join([book["title"], book["author"] or tr("neznámý autor"), *book["formats"],
+                              tr("soubor chybí") if book["missing"] else status_text(book),
+                              tr("hodnocení {} z 5").format(book["rating"]) if book["rating"] else tr("bez hodnocení")])
 
 
 def scaled_cover(book, size):
@@ -445,9 +477,9 @@ class CardDelegate(QStyledItemDelegate):
         painter.setOpacity(1)
 
         if book["missing"]:
-            self.badge(painter, area.right() - 5, area.bottom() - 24, "Soubor chybí", "#991b1b", "#ffffff")
+            self.badge(painter, area.right() - 5, area.bottom() - 24, tr("Soubor chybí"), "#991b1b", "#ffffff")
         elif book["status"] != "unread":
-            self.badge(painter, area.right() - 5, area.bottom() - 24, STATUS_NAMES[book["status"]], colors["primary"], "#ffffff")
+            self.badge(painter, area.right() - 5, area.bottom() - 24, tr(STATUS_NAMES[book["status"]]), colors["primary"], "#ffffff")
         if book["progress"] and not book["missing"]:
             draw_progress(painter, QRect(area.left(), area.bottom() - 3, area.width(), 4), book, QColor(0, 0, 0, 170), DARK["accent"])
 
@@ -465,7 +497,7 @@ class CardDelegate(QStyledItemDelegate):
         metrics = QFontMetrics(small_font)
         line = QRect(text.left(), text.bottom() + 4, text.width(), 17)
         painter.drawText(line, Qt.AlignmentFlag.AlignLeft,
-                         metrics.elidedText(book["author"] or "Neznámý autor", Qt.TextElideMode.ElideRight, line.width()))
+                         metrics.elidedText(book["author"] or tr("Neznámý autor"), Qt.TextElideMode.ElideRight, line.width()))
         line.translate(0, 19)
         painter.drawText(line, Qt.AlignmentFlag.AlignLeft, str(book["year"] or ""))
         if book["rating"]:
@@ -752,7 +784,7 @@ class Reader(QDialog):
         self.page.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.page.document().setDocumentMargin(48)
         self.page.anchorClicked.connect(self.follow)
-        self.back, self.forward = QPushButton("← Předchozí"), QPushButton("Další →")
+        self.back, self.forward = QPushButton(tr("← Předchozí")), QPushButton(tr("Další →"))
         self.position = label()
         self.position.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.back.clicked.connect(lambda: self.go(self.page.chapter - 1))
@@ -760,15 +792,15 @@ class Reader(QDialog):
         for keys, step in (("Ctrl+Left", -1), ("Ctrl+Right", 1)):
             QShortcut(QKeySequence(keys), reading, lambda step=step: self.go(self.page.chapter + step))
         self.smaller, self.larger = QPushButton("A−"), QPushButton("A+")
-        for button, name, keys, step in ((self.smaller, "Zmenšit písmo", ("Ctrl+-",), -1),
-                                         (self.larger, "Zvětšit písmo", ("Ctrl++", "Ctrl+="), 1)):
+        for button, name, keys, step in ((self.smaller, tr("Zmenšit písmo"), ("Ctrl+-",), -1),
+                                         (self.larger, tr("Zvětšit písmo"), ("Ctrl++", "Ctrl+="), 1)):
             button.setAccessibleName(name)
             button.setToolTip(f"{name} ({keys[0]})")
             button.clicked.connect(lambda _=False, step=step: self.zoom(step))
             for key in keys:
                 QShortcut(QKeySequence(key), reading, lambda step=step: self.zoom(step))
         QShortcut(QKeySequence("Ctrl+0"), reading, lambda: self.change_text("reader_size", self.SIZE))
-        self.contents = QListWidget(accessibleName="Obsah", wordWrap=True)
+        self.contents = QListWidget(accessibleName=tr("Obsah"), wordWrap=True)
         self.contents.setResizeMode(QListView.ResizeMode.Adjust)
         self.contents.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.entries, self.sizes = book.contents(), book.sizes()
@@ -777,7 +809,7 @@ class Reader(QDialog):
         self.contents.itemActivated.connect(self.open_entry)
         self.contents.itemClicked.connect(self.open_entry)
         self.contents.hide()
-        self.show_contents = QPushButton("Obsah", checkable=True)
+        self.show_contents = QPushButton(tr("Obsah"), checkable=True)
         self.show_contents.toggled.connect(self.contents.setVisible)
         self.show_contents.setVisible(len(self.entries) > 1)
         kinds = self.text_controls()
@@ -830,7 +862,7 @@ class Reader(QDialog):
         try:
             self.settings.update(self.entry["id"], **values)
         except Exception as error:
-            message(self, "Změnu se nepodařilo uložit", explain(error), icon=QMessageBox.Icon.Warning)
+            message(self, tr("Změnu se nepodařilo uložit"), explain(error), icon=QMessageBox.Icon.Warning)
             return False
         return True
 
@@ -842,12 +874,12 @@ class Reader(QDialog):
             cover.setPixmap(picture)
             strip.setFixedWidth(picture.width())
         strip.setVisible(bool(picture))
-        title, author = Heading(self.entry["title"]), label(self.entry["author"] or "Neznámý autor", muted=True)
-        note = label(f"Označeno jako přečtené. Přečtených knih v katalogu: {self.settings.count_read()}", muted=True)
+        title, author = Heading(self.entry["title"]), label(self.entry["author"] or tr("Neznámý autor"), muted=True)
+        note = label(tr("Označeno jako přečtené. Přečtených knih v katalogu: {}").format(self.settings.count_read()), muted=True)
         self.stars, stars = star_buttons(self.rate), QHBoxLayout()
         show_stars(self.stars, self.entry["rating"])
         stars.setSpacing(0)
-        back, close = QPushButton("Ještě nedočteno", autoDefault=False), QPushButton("Zavřít knihu", objectName="primary")
+        back, close = QPushButton(tr("Ještě nedočteno"), autoDefault=False), QPushButton(tr("Zavřít knihu"), objectName="primary")
         back.clicked.connect(self.reopen)
         close.clicked.connect(self.accept)
         close.setDefault(True)
@@ -862,7 +894,7 @@ class Reader(QDialog):
         column.setContentsMargins(24, 24, 24, 24)
         column.setSpacing(0)
         column.addStretch()
-        for item, space in ((cover, 0), (strip, 24), (title, 2), (author, 20), (label("Jak se vám líbila?"), 2),
+        for item, space in ((cover, 0), (strip, 24), (title, 2), (author, 20), (label(tr("Jak se vám líbila?")), 2),
                             (stars, 20), (note, 16), (buttons, 0)):
             if isinstance(item, QHBoxLayout):
                 column.addLayout(item)
@@ -928,16 +960,16 @@ class Reader(QDialog):
         self.kinds = []
         kinds = QHBoxLayout()
         kinds.setSpacing(0)
-        for name, (family, *_), style in (("Patkové písmo", SERIF, "left"), ("Bezpatkové písmo", SANS, "right")):
+        for name, (family, *_), style in ((tr("Patkové písmo"), SERIF, "left"), (tr("Bezpatkové písmo"), SANS, "right")):
             button = QPushButton("Aa", objectName=style, checkable=True, autoDefault=False, accessibleName=name,
                                  toolTip=f"{name} ({family})")
             button.setStyleSheet(f'QPushButton {{ font-family: "{family}"; font-size: 15px; min-height: 20px; }}')
             button.clicked.connect(lambda _=False, family=family: self.change_text("reader_font", family))
             self.kinds.append(button)
             kinds.addWidget(button)
-        self.fonts = QComboBox(accessibleName="Písmo", toolTip="Písmo")
+        self.fonts = QComboBox(accessibleName=tr("Písmo"), toolTip=tr("Písmo"))
         self.fonts.setItemDelegate(FontDelegate(self.fonts))
-        self.fonts.addItem("Písmo vydavatele", PUBLISHER)
+        self.fonts.addItem(tr("Písmo vydavatele"), PUBLISHER)
         self.fonts.insertSeparator(1)
         for family in (*SERIF, *SANS):
             self.fonts.addItem(family, family)
@@ -950,9 +982,9 @@ class Reader(QDialog):
         self.fonts.setFixedWidth(150)
         self.fonts.view().setMinimumWidth(260)
         self.fonts.currentIndexChanged.connect(lambda: self.change_text("reader_font", self.fonts.currentData()))
-        self.spacings = QComboBox(accessibleName="Řádkování", toolTip="Řádkování")
+        self.spacings = QComboBox(accessibleName=tr("Řádkování"), toolTip=tr("Řádkování"))
         for value in self.SPACINGS:
-            self.spacings.addItem(icon("lines"), f"{value:g}".replace(".", ","), value)
+            self.spacings.addItem(icon("lines"), f"{value:g}".replace(".", QLocale().decimalPoint()), value)
         self.spacings.setItemDelegate(QStyledItemDelegate(self.spacings))  # the same look as the list of fonts
         self.spacings.setFixedWidth(92)
         self.spacings.currentIndexChanged.connect(lambda: self.change_text("reader_spacing", self.spacings.currentData()))
@@ -1135,7 +1167,7 @@ class Reader(QDialog):
             if not own:
                 rules += self.publisher_rules(chapter)
         except Exception as error:
-            text = "<p>Tuto část knihy nelze zobrazit: " + html.escape(explain(error)) + "</p>"
+            text = "<p>" + html.escape(tr("Tuto část knihy nelze zobrazit: {}").format(explain(error))) + "</p>"
         self.page.document().setDefaultStyleSheet(rules)
         self.captions = []
         self.page.setHtml(without_colors(text, fonts=own))
@@ -1179,7 +1211,7 @@ class Reader(QDialog):
         self.position.setText(f"{chapter + 1} / {len(self.book.chapters)}")
         self.back.setEnabled(chapter > 0)
         last = chapter + 1 == len(self.book.chapters)
-        self.forward.setText("Dočteno" if last and self.entry else "Další →")
+        self.forward.setText(tr("Dočteno") if last and self.entry else tr("Další →"))
         self.forward.setEnabled(not last or bool(self.entry))
         if anchor:
             self.page.scrollToAnchor(anchor)
@@ -1243,7 +1275,7 @@ class Detail(QDialog):
         if pixmap := cover_pixmap(book, QSize(260, 380)):
             cover.setPixmap(pixmap)
         else:
-            cover.setText("Bez obálky")
+            cover.setText(tr("Bez obálky"))
             cover.setObjectName("blank")
             cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
             cover.setFixedHeight(360)
@@ -1264,14 +1296,14 @@ class Detail(QDialog):
             left.addWidget(self.opener)
         left.addStretch()
 
-        self.heading, self.byline = Heading(book["title"]), label(book["author"] or "Neznámý autor")
+        self.heading, self.byline = Heading(book["title"]), label(book["author"] or tr("Neznámý autor"))
         self.byline.setObjectName("author")
         self.title, self.author = QLineEdit(book["title"]), QLineEdit(book["author"] or "")
-        self.title.setPlaceholderText("Prázdné = název ze souboru")
-        self.author.setPlaceholderText("Prázdné = autor ze souboru")
-        self.status = QComboBox(accessibleName="Stav")
+        self.title.setPlaceholderText(tr("Prázdné = název ze souboru"))
+        self.author.setPlaceholderText(tr("Prázdné = autor ze souboru"))
+        self.status = QComboBox(accessibleName=tr("Stav"))
         for key, name in STATUS_NAMES.items():
-            self.status.addItem(name, key)
+            self.status.addItem(tr(name), key)
         self.status.setCurrentIndex(catalog.STATUSES.index(book["status"]))
         self.rating = book["rating"]
         self.stars = star_buttons(self.rate)
@@ -1287,8 +1319,8 @@ class Detail(QDialog):
         info = [book["series"] and book["series"] + (f" #{book['series_index']:g}" if book["series_index"] is not None else ""),
                 book["publisher"], str(book["year"] or ""), book["language"], book["category"].replace(os.sep, " / ")]
         self.notes = Text(book["notes"], 6, least=2)
-        self.notes.setPlaceholderText("Poznámky")
-        self.notes.setAccessibleName("Poznámky")
+        self.notes.setPlaceholderText(tr("Poznámky"))
+        self.notes.setAccessibleName(tr("Poznámky"))
         self.timer = QTimer(self, singleShot=True, interval=500)
         self.timer.timeout.connect(self.save)
         self.notes.textChanged.connect(self.timer.start)
@@ -1299,10 +1331,10 @@ class Detail(QDialog):
         self.fields = QWidget()
         form = QFormLayout(self.fields)
         form.setContentsMargins(0, 0, 0, 6)
-        form.addRow("Název", self.title)
-        form.addRow("Autor", self.author)
+        form.addRow(tr("Název"), self.title)
+        form.addRow(tr("Autor"), self.author)
         self.fields.hide()
-        edit = icon_button("pencil", "Upravit název a autora", checkable=True)
+        edit = icon_button("pencil", tr("Upravit název a autora"), checkable=True)
         edit.toggled.connect(self.edit_names)
         names = QVBoxLayout()
         names.setSpacing(0)  # title lines, author and the line below are all 14 pixels apart
@@ -1323,9 +1355,9 @@ class Detail(QDialog):
         right.addSpacing(16)
         if book["description"]:
             self.description = Text(book["description"], self.SHORT, clipped=True, objectName="prose", readOnly=True)
-            self.description.setAccessibleName("Popis")
+            self.description.setAccessibleName(tr("Popis"))
             self.description.document().setDocumentMargin(0)
-            self.more = QPushButton("Celý popis", objectName="link", checkable=True, autoDefault=False)
+            self.more = QPushButton(tr("Celý popis"), objectName="link", checkable=True, autoDefault=False)
             self.more.toggled.connect(self.show_description)
             self.description.fitted.connect(self.offer_more)
             right.addWidget(self.description)
@@ -1338,7 +1370,7 @@ class Detail(QDialog):
         table.setVerticalSpacing(6)
         table.setColumnStretch(2, 1)
         for number, file in enumerate(book["files"]):
-            note = " (soubor chybí)" if file["missing"] else " (nepodařilo se přečíst)" if file["error"] else ""
+            note = " " + tr("(soubor chybí)") if file["missing"] else " " + tr("(nepodařilo se přečíst)") if file["error"] else ""
             cells = [label(file["format"].upper()), label(size_text(file["size"]), muted=True),
                      label(os.path.basename(file["path"]) + note, muted=True)]
             for column, cell in enumerate(cells):
@@ -1353,23 +1385,23 @@ class Detail(QDialog):
         actions = QHBoxLayout()
         actions.setSpacing(8)
         if present:
-            self.add_action(actions, "Ukázat ve složce", lambda: show_in_folder(present[0]["path"]))
-            self.add_action(actions, "Obnovit údaje ze souboru", self.rescan)
+            self.add_action(actions, tr("Ukázat ve složce"), lambda: show_in_folder(present[0]["path"]))
+            self.add_action(actions, tr("Obnovit údaje ze souboru"), self.rescan)
         # Removing sits with the file actions, the whole row away from Close.
         if not present:
-            self.add_action(actions, "Odebrat z katalogu", self.forget)
+            self.add_action(actions, tr("Odebrat z katalogu"), self.forget)
         else:
-            remove = icon_button("trash", "Smazat…", "danger", "danger")
+            remove = icon_button("trash", tr("Smazat…"), "danger", "danger")
             if len(present) == 1:
                 remove.clicked.connect(lambda: self.delete(present))
             else:
-                menu = self.file_menu(present, lambda f: f"Smazat jen {f['format'].upper()}…", lambda f: self.delete([f]))
+                menu = self.file_menu(present, lambda f: tr("Smazat jen {}…").format(f["format"].upper()), lambda f: self.delete([f]))
                 menu.addSeparator()
-                menu.addAction("Smazat všechny formáty…").triggered.connect(lambda: self.delete(present))
+                menu.addAction(tr("Smazat všechny formáty…")).triggered.connect(lambda: self.delete(present))
                 remove.setMenu(menu)
             actions.addWidget(remove)
         actions.addStretch()
-        self.add_action(actions, "Zavřít", self.accept)
+        self.add_action(actions, tr("Zavřít"), self.accept)
 
         top = QHBoxLayout()
         top.addLayout(left)
@@ -1403,7 +1435,7 @@ class Detail(QDialog):
         self.more.setVisible(self.more.isChecked() or not self.description.fits)
 
     def show_description(self, on):
-        self.more.setText("Zkrátit popis" if on else "Celý popis")
+        self.more.setText(tr("Zkrátit popis") if on else tr("Celý popis"))
         if on:
             self.short_height = self.height()
         else:
@@ -1443,16 +1475,16 @@ class Detail(QDialog):
                 self.title.setText(fresh["title"])
                 self.author.setText(fresh["author"] or "")
                 self.heading.setText(fresh["title"])
-                self.byline.setText(fresh["author"] or "Neznámý autor")
+                self.byline.setText(fresh["author"] or tr("Neznámý autor"))
                 self.setWindowTitle(fresh["title"])
         except Exception as error:
-            self.window_.failed("Změnu se nepodařilo uložit", error)
+            self.window_.failed(tr("Změnu se nepodařilo uložit"), error)
 
     def open(self, file):
         self.save()
         # Another program can take seconds to appear, so say at once that the click has worked.
         text = self.opener.text()
-        self.opener.setText("Otevírám…")
+        self.opener.setText(tr("Otevírám…"))
         self.opener.setEnabled(False)
         self.opener.repaint()
         self.window_.open_file(self.book, file, self)
@@ -1464,7 +1496,7 @@ class Detail(QDialog):
 
     def forget(self):
         yes = QMessageBox.StandardButton.Yes
-        if message(self, "Odebrat z katalogu", "Soubory knihy chybí. Odebrat ji i s hodnocením a poznámkou?",
+        if message(self, tr("Odebrat z katalogu"), tr("Soubory knihy chybí. Odebrat ji i s hodnocením a poznámkou?"),
                    yes | QMessageBox.StandardButton.No, QMessageBox.Icon.Question) == yes:
             self.catalog.forget_files([f["id"] for f in self.book["files"]])
             self.book["gone"] = True
@@ -1476,10 +1508,10 @@ class Detail(QDialog):
         last = len(files) == len(self.book["files"])
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
         forever = on_network(files[0]["path"])
-        question = ("Knihovna je na síťovém disku a ten nemá Koš. Smazat soubory trvale? Nejde to vrátit." if forever
-                    else "Přesunout do Koše?")
-        if message(self, "Smazat trvale" if forever else "Přesunout do Koše", f"{question}\n\n{names}"
-                   + ("\n\nKniha zmizí z katalogu i s hodnocením a poznámkou." if last else ""),
+        question = (tr("Knihovna je na síťovém disku a ten nemá Koš. Smazat soubory trvale? Nejde to vrátit.") if forever
+                    else tr("Přesunout do Koše?"))
+        if message(self, tr("Smazat trvale") if forever else tr("Přesunout do Koše"), f"{question}\n\n{names}"
+                   + ("\n\n" + tr("Kniha zmizí z katalogu i s hodnocením a poznámkou.") if last else ""),
                    yes | no, QMessageBox.Icon.Warning if forever else QMessageBox.Icon.Question, no) != yes:
             return
         gone, problem = [], None
@@ -1494,15 +1526,15 @@ class Detail(QDialog):
                 problem = error
         self.catalog.forget_files(gone)
         if problem:
-            message(self, "Soubor se nepodařilo smazat", explain(problem), icon=QMessageBox.Icon.Warning)
+            message(self, tr("Soubor se nepodařilo smazat"), explain(problem), icon=QMessageBox.Icon.Warning)
         self.book["gone"] = last and len(gone) == len(files)
         self.accept()
 
 
 def open_name(file, started=False):
     if file["format"] in ("epub", "mobi", "azw"):
-        return ("Pokračovat v " if started else "Číst ") + file["format"].upper()
-    return "Otevřít " + file["format"].upper()
+        return (tr("Pokračovat v {}") if started else tr("Číst {}")).format(file["format"].upper())
+    return tr("Otevřít {}").format(file["format"].upper())
 
 
 def on_network(path):
@@ -1525,7 +1557,7 @@ def show_in_folder(path):
 class Settings(QDialog):
     def __init__(self, window):
         super().__init__(window)
-        self.setWindowTitle("Nastavení")
+        self.setWindowTitle(tr("Nastavení"))
         self.resize(620, 0)
         self.catalog, self.window_ = window.catalog, window
         self.colors = {}
@@ -1533,43 +1565,49 @@ class Settings(QDialog):
         form.setHorizontalSpacing(20)
         form.setVerticalSpacing(10)
 
-        self.group("Knihovna")
-        self.library = QLineEdit(self.catalog.get("library") or "", readOnly=True, accessibleName="Složka s knihami")
-        self.library.setPlaceholderText("Zatím nevybraná")
-        form.addRow("Složka s knihami", self.row(self.library, self.button("Vybrat…", self.pick_library)))
+        self.group(tr("Knihovna"))
+        self.library = QLineEdit(self.catalog.get("library") or "", readOnly=True, accessibleName=tr("Složka s knihami"))
+        self.library.setPlaceholderText(tr("Zatím nevybraná"))
+        form.addRow(tr("Složka s knihami"), self.row(self.library, self.button(tr("Vybrat…"), self.pick_library)))
         self.excluded = QPlainTextEdit("\n".join(self.catalog.get("excluded", [])), tabChangesFocus=True)
-        self.excluded.setAccessibleName("Vynechané složky")
+        self.excluded.setAccessibleName(tr("Vynechané složky"))
         self.excluded.setFixedHeight(68)
-        form.addRow("Vynechané složky", self.explained(self.excluded, "Jeden název složky na řádek."))
-        self.levels = QSpinBox(minimum=0, maximum=9, specialValueText="Automaticky", value=self.catalog.get("levels", 0))
+        form.addRow(tr("Vynechané složky"), self.explained(self.excluded, tr("Jeden název složky na řádek.")))
+        self.levels = QSpinBox(minimum=0, maximum=9, specialValueText=tr("Automaticky"), value=self.catalog.get("levels", 0))
         self.levels.setFixedWidth(180)
-        self.levels.setAccessibleName("Úrovně kategorií")
-        form.addRow("Úrovně kategorií", self.explained(
-            self.levels, "Automaticky: složka s jedinou knihou se neukáže jako kategorie.\n"
-                         "Číslo: kolik úrovní složek pod knihovnou jsou kategorie."))
+        self.levels.setAccessibleName(tr("Úrovně kategorií"))
+        form.addRow(tr("Úrovně kategorií"), self.explained(
+            self.levels, tr("Automaticky: složka s jedinou knihou se neukáže jako kategorie.\n"
+                         "Číslo: kolik úrovní složek pod knihovnou jsou kategorie.")))
 
-        self.group("Vzhled")
+        self.group(tr("Vzhled"))
         self.theme = QComboBox()
         self.theme.setFixedWidth(180)
-        for value, name in (("system", "Podle Windows"), ("light", "Světlé"), ("dark", "Tmavé"),
+        for value, name in (("system", tr("Podle Windows")), ("light", tr("Světlé")), ("dark", tr("Tmavé")),
                             *((f.name, f.stem) for f in theme_files(window.folder))):
             self.theme.addItem(name, value)
         self.theme.setCurrentIndex(max(0, self.theme.findData(self.catalog.get("theme", "system"))))
         self.theme.currentIndexChanged.connect(self.preview_theme)
-        form.addRow("Barvy aplikace", self.theme)
-        self.picture = QLineEdit(self.catalog.get("picture") or "", readOnly=True, accessibleName="Obrázek za obálkami")
-        self.picture.setPlaceholderText("Žádný")
-        pick, remove = self.button("Vybrat…", self.pick_picture), self.button("Odebrat", self.picture.clear)
+        form.addRow(tr("Barvy aplikace"), self.theme)
+        self.language = QComboBox(accessibleName=tr("Jazyk"))
+        self.language.setFixedWidth(180)
+        for value, name in (("system", tr("Podle Windows")), *languages().items()):
+            self.language.addItem(name, value)
+        self.language.setCurrentIndex(max(0, self.language.findData(self.catalog.get("language", "system"))))
+        form.addRow(tr("Jazyk"), self.explained(self.language, tr("Změna se projeví po příštím spuštění.")))
+        self.picture = QLineEdit(self.catalog.get("picture") or "", readOnly=True, accessibleName=tr("Obrázek za obálkami"))
+        self.picture.setPlaceholderText(tr("Žádný"))
+        pick, remove = self.button(tr("Vybrat…"), self.pick_picture), self.button(tr("Odebrat"), self.picture.clear)
         remove.setEnabled(bool(self.picture.text()))
         self.picture.textChanged.connect(lambda text: remove.setEnabled(bool(text)))
         self.picture.textChanged.connect(self.preview)
-        form.addRow("Obrázek za obálkami", self.row(self.picture, pick, remove))
-        for key, text, default in (("background", "Barva za obálkami", colors["grid"]), ("text", "Barva textu karet", colors["text"])):
+        form.addRow(tr("Obrázek za obálkami"), self.row(self.picture, pick, remove))
+        for key, text, default in (("background", tr("Barva za obálkami"), colors["grid"]), ("text", tr("Barva textu karet"), colors["text"])):
             value = self.catalog.get(key)
-            check, button = QCheckBox("Vlastní"), QPushButton()
+            check, button = QCheckBox(tr("Vlastní")), QPushButton()
             check.setChecked(bool(value))
-            check.setAccessibleName(f"{text}: vlastní")
-            button.setAccessibleName(f"{text}: vybrat")
+            check.setAccessibleName(tr("{}: vlastní").format(text))
+            button.setAccessibleName(tr("{}: vybrat").format(text))
             button.setFixedWidth(104)
             self.colors[key] = [check, button, value, default]
             self.paint_button(key)
@@ -1580,8 +1618,8 @@ class Settings(QDialog):
             form.addRow(text, line)
 
         buttons = QDialogButtonBox()
-        buttons.addButton("Uložit", QDialogButtonBox.ButtonRole.AcceptRole).setObjectName("primary")
-        buttons.addButton("Zrušit", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.addButton(tr("Uložit"), QDialogButtonBox.ButtonRole.AcceptRole).setObjectName("primary")
+        buttons.addButton(tr("Zrušit"), QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
@@ -1622,12 +1660,12 @@ class Settings(QDialog):
         return layout
 
     def pick_library(self):
-        if folder := QFileDialog.getExistingDirectory(self, "Složka s knihami", self.library.text()):
+        if folder := QFileDialog.getExistingDirectory(self, tr("Složka s knihami"), self.library.text()):
             self.library.setText(os.path.normpath(folder))
 
     def pick_picture(self):
-        name, _ = QFileDialog.getOpenFileName(self, "Obrázek za obálkami", self.picture.text(),
-                                              "Obrázky (*.jpg *.jpeg *.png *.webp *.bmp)")
+        name, _ = QFileDialog.getOpenFileName(self, tr("Obrázek za obálkami"), self.picture.text(),
+                                              tr("Obrázky") + " (*.jpg *.jpeg *.png *.webp *.bmp)")
         if name:
             self.picture.setText(os.path.normpath(name))
 
@@ -1641,7 +1679,7 @@ class Settings(QDialog):
 
     def pick_color(self, key):
         check, _, own, default = self.colors[key]
-        color = QColorDialog.getColor(QColor(own or default), self, "Barva")
+        color = QColorDialog.getColor(QColor(own or default), self, tr("Barva"))
         if color.isValid():
             self.colors[key][2] = color.name()
             check.setChecked(True)
@@ -1681,6 +1719,7 @@ class Settings(QDialog):
         self.catalog.set("picture", self.picture.text() or None)
         self.catalog.set("levels", self.levels.value())
         self.catalog.set("theme", self.theme.currentData())
+        self.catalog.set("language", self.language.currentData())
         for key in self.colors:
             self.catalog.set(key, self.chosen(key))
         self.accept()
@@ -1713,6 +1752,7 @@ class Window(QMainWindow):
         super().__init__()
         self.folder = folder
         self.catalog = catalog.Catalog(folder)
+        set_language(self.catalog.get("language", "system"))
         self.setWindowTitle("Book Catalog")
         self.setWindowIcon(QIcon(str(HERE / "assets" / "icon.png")))
         self.resize(1400, 900)
@@ -1735,28 +1775,28 @@ class Window(QMainWindow):
         QApplication.styleHints().colorSchemeChanged.connect(self.system_theme_changed)
         self.reload()
         if warning:
-            QTimer.singleShot(0, lambda: message(self, "Katalog", warning, icon=QMessageBox.Icon.Warning))
+            QTimer.singleShot(0, lambda: message(self, tr("Katalog"), warning, icon=QMessageBox.Icon.Warning))
         if self.catalog.get("library"):
             self.settle.start(0)
 
     def build(self):
-        self.search = QLineEdit(placeholderText="Hledat název, autora, sérii…", clearButtonEnabled=True)
-        self.search.setAccessibleName("Hledat")
-        self.search.setToolTip("Hledat (Ctrl+F)")
+        self.search = QLineEdit(placeholderText=tr("Hledat název, autora, sérii…"), clearButtonEnabled=True)
+        self.search.setAccessibleName(tr("Hledat"))
+        self.search.setToolTip(tr("Hledat (Ctrl+F)"))
         self.search.textChanged.connect(self.filter)
         QShortcut(QKeySequence.StandardKey.Find, self, self.search.setFocus)
-        self.status = QComboBox(accessibleName="Stav")
-        self.status.addItem("Všechny stavy", None)
+        self.status = QComboBox(accessibleName=tr("Stav"))
+        self.status.addItem(tr("Všechny stavy"), None)
         for key, name in STATUS_NAMES.items():
-            self.status.addItem(name, key)
+            self.status.addItem(tr(name), key)
         self.status.currentIndexChanged.connect(self.filter)
-        self.sort = QPushButton(objectName="menu", toolTip="Řazení knih")
+        self.sort = QPushButton(objectName="menu", toolTip=tr("Řazení knih"))
         self.sort_menu = QMenu(self.sort)
         self.sort_menu.aboutToShow.connect(self.fill_sort_menu)
         self.sort.setMenu(self.sort_menu)
         self.sort_key, self.descending = "title", False
-        self.as_grid = icon_button("grid", "Zobrazit obálky", "left", checkable=True)
-        self.as_list = icon_button("list", "Zobrazit seznam", "right", checkable=True)
+        self.as_grid = icon_button("grid", tr("Zobrazit obálky"), "left", checkable=True)
+        self.as_list = icon_button("list", tr("Zobrazit seznam"), "right", checkable=True)
         self.as_grid.setChecked(True)
         views = QButtonGroup(self)
         switch = QHBoxLayout()
@@ -1765,19 +1805,19 @@ class Window(QMainWindow):
             views.addButton(button)
             switch.addWidget(button)
         self.as_list.toggled.connect(lambda: self.filter())
-        self.more = more = icon_button("menu", "Nabídka")
+        self.more = more = icon_button("menu", tr("Nabídka"))
         menu = QMenu(more)
-        self.rescan = menu.addAction("Načíst knihovnu")
+        self.rescan = menu.addAction(tr("Načíst knihovnu"))
         self.rescan.setShortcut(QKeySequence("F5"))
         self.rescan.triggered.connect(lambda: self.scan())
         self.addAction(self.rescan)  # the shortcut must work with the menu closed
         menu.addSeparator()
-        menu.addAction("Export do CSV (Excel)…").triggered.connect(lambda: self.export("csv"))
-        menu.addAction("Export do JSON…").triggered.connect(lambda: self.export("json"))
+        menu.addAction(tr("Export do CSV (Excel)…")).triggered.connect(lambda: self.export("csv"))
+        menu.addAction(tr("Export do JSON…")).triggered.connect(lambda: self.export("json"))
         menu.addSeparator()
-        menu.addAction("Klávesové zkratky").triggered.connect(self.show_shortcuts)
+        menu.addAction(tr("Klávesové zkratky")).triggered.connect(self.show_shortcuts)
         more.setMenu(menu)
-        self.gear = settings = icon_button("gear", "Nastavení")
+        self.gear = settings = icon_button("gear", tr("Nastavení"))
         settings.clicked.connect(self.settings)
         bar = QHBoxLayout()
         bar.setContentsMargins(12, 10, 12, 10)
@@ -1795,13 +1835,13 @@ class Window(QMainWindow):
         self.setTabOrder(self.as_list, settings)
         self.setTabOrder(settings, more)
 
-        self.folders, self.formats = QTreeWidget(accessibleName="Kategorie"), QListWidget(accessibleName="Formáty")
+        self.folders, self.formats = QTreeWidget(accessibleName=tr("Kategorie")), QListWidget(accessibleName=tr("Formáty"))
         self.folders.setHeaderHidden(True)
         self.folders.setIndentation(14)
         side = QWidget()
         column = QVBoxLayout(side)
         column.setContentsMargins(8, 4, 8, 8)
-        for title, box, stretch in (("Kategorie", self.folders, 1), ("Formáty", self.formats, 0)):
+        for title, box, stretch in ((tr("Kategorie"), self.folders, 1), (tr("Formáty"), self.formats, 0)):
             heading = label(title)
             heading.setObjectName("section")
             column.addWidget(heading)
@@ -1830,7 +1870,7 @@ class Window(QMainWindow):
             self.table.setColumnWidth(column_index, width)
         self.table.clicked.connect(self.clicked)
         for view in (self.grid, self.table):
-            view.setAccessibleName("Knihy")
+            view.setAccessibleName(tr("Knihy"))
             view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
             view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             view.customContextMenuRequested.connect(lambda at, v=view: self.show_menu(v, at))
@@ -1843,9 +1883,9 @@ class Window(QMainWindow):
 
         self.empty = label("", muted=True)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.choose = QPushButton("Vybrat složku s knihami…", objectName="primary")
+        self.choose = QPushButton(tr("Vybrat složku s knihami…"), objectName="primary")
         self.choose.clicked.connect(self.choose_library)
-        self.clear = QPushButton("Zrušit filtry", objectName="primary")
+        self.clear = QPushButton(tr("Zrušit filtry"), objectName="primary")
         self.clear.clicked.connect(self.clear_filters)
         blank = QWidget()
         middle = QVBoxLayout(blank)
@@ -1881,7 +1921,7 @@ class Window(QMainWindow):
 
     # ── Showing ──
     def failed(self, what, error):
-        message(self, "Chyba", f"{what}.\n\n{explain(error)}", icon=QMessageBox.Icon.Warning)
+        message(self, tr("Chyba"), f"{what}.\n\n{explain(error)}", icon=QMessageBox.Icon.Warning)
 
     def restore_view(self):
         view = self.catalog.get("view", {})
@@ -1917,7 +1957,7 @@ class Window(QMainWindow):
         self.show_folders()
         self.show_formats()
         errors = sum(bool(f["error"]) and not f["missing"] for b in self.books for f in b["files"])
-        self.problems.setText(f"Nečitelné soubory: {errors}")
+        self.problems.setText(tr("Nečitelné soubory: {}").format(errors))
         self.problems.setVisible(errors > 0)
         self.filter()
         rows, ids = {b["id"]: i for i, b in enumerate(self.model.rows)}, {b["id"] for b in self.books}
@@ -1956,7 +1996,7 @@ class Window(QMainWindow):
         tree.clear()
         order = lambda path: [self.collator.sortKey(part) for part in path.split(os.sep)]
         for path in [None, *sorted(paths, key=order), *([""] if loose else [])]:
-            name = {None: "Všechny knihy", "": "Bez kategorie"}.get(path) or os.path.basename(path)
+            name = {None: tr("Všechny knihy"), "": tr("Bez kategorie")}.get(path) or os.path.basename(path)
             item = items[path] = QTreeWidgetItem([name])
             item.setData(0, role, path)
             item.setData(0, role + 1, name)
@@ -1975,7 +2015,7 @@ class Window(QMainWindow):
         box.blockSignals(True)
         box.clear()
         for value in [None, *(f for f in catalog.ORDER if f in formats)]:
-            item = QListWidgetItem(value.upper() if value else "Všechny formáty")
+            item = QListWidgetItem(value.upper() if value else tr("Všechny formáty"))
             item.setData(role, value)
             box.addItem(item)
             if value is None or value == chosen:
@@ -2000,7 +2040,7 @@ class Window(QMainWindow):
         for item in map(self.formats.item, range(self.formats.count())):
             value = item.data(Qt.ItemDataRole.UserRole)
             number = len(in_folder) if value is None else sum(value in b["formats"] for b in in_folder)
-            item.setText(f"{value.upper() if value else 'Všechny formáty'}  ({number})")
+            item.setText((value.upper() if value else tr("Všechny formáty")) + f"  ({number})")
         rows.sort(key=lambda b: b["title_key"])
         if sort != "title":
             key = {"author": "author_key"}.get(sort, sort)
@@ -2013,20 +2053,21 @@ class Window(QMainWindow):
         self.model.show(rows)
         self.show_count()
         library = self.catalog.get("library")
-        nothing = {"reading": "Teď nemáte nic rozečteného.", "unread": "Nezbývá žádná nepřečtená kniha.",
-                   "read": "Zatím tu není žádná přečtená kniha."}.get(status)
+        nothing = {"reading": tr("Teď nemáte nic rozečteného."), "unread": tr("Nezbývá žádná nepřečtená kniha."),
+                   "read": tr("Zatím tu není žádná přečtená kniha.")}.get(status)
         if any(b["status"] == status for b in self.books):
             nothing = None  # another filter hides them
-        self.empty.setText((nothing or "Žádná kniha neodpovídá filtru.") if self.books else
-                           "V této složce zatím nejsou žádné knihy." if library else "Vyberte složku, ve které máte knihy.")
+        self.empty.setText((nothing or tr("Žádná kniha neodpovídá filtru.")) if self.books else
+                           tr("V této složce zatím nejsou žádné knihy.") if library else tr("Vyberte složku, ve které máte knihy."))
         self.choose.setVisible(not self.books)
         self.clear.setVisible(bool(self.books))
         self.pages.setCurrentIndex(0 if not rows else 2 if self.as_list.isChecked() else 1)
 
     def show_count(self, *_):
         shown, chosen = len(self.model.rows), len(self.selected(self.view()))
-        self.count.setText(f"Knih: {shown}" + (f" z {len(self.books)}" if shown != len(self.books) else "")
-                           + (f" · Vybráno: {chosen}" if chosen > 1 else ""))
+        self.count.setText((tr("Knih: {}").format(shown) if shown == len(self.books) else
+                            tr("Knih: {} z {}").format(shown, len(self.books)))
+                           + (" · " + tr("Vybráno: {}").format(chosen) if chosen > 1 else ""))
 
     def clear_filters(self):
         self.search.clear()
@@ -2050,9 +2091,9 @@ class Window(QMainWindow):
     def set_sort(self, key, descending=None):
         """Without a direction, use the one people usually want: newest, best or biggest first."""
         self.sort_key, self.descending = key, SORTS[key][3] if descending is None else descending
-        text = f"{SORTS[key][0]}: {SORTS[key][1 + self.descending]}"
+        text = f"{tr(SORTS[key][0])}: {tr(SORTS[key][1 + self.descending])}"
         self.sort.setText(text)
-        self.sort.setAccessibleName(f"Řazení, {text}")
+        self.sort.setAccessibleName(tr("Řazení, {}").format(text))
         column = next((i for i, c in enumerate(COLUMNS) if c[1] == key), -1)
         self.table.horizontalHeader().setSortIndicator(
             column, Qt.SortOrder.DescendingOrder if self.descending else Qt.SortOrder.AscendingOrder)
@@ -2060,9 +2101,9 @@ class Window(QMainWindow):
 
     def fill_sort_menu(self):
         self.sort_menu.clear()
-        choices = [[(name, key == self.sort_key, key, None) for key, (name, *_) in SORTS.items()],
-                   [(SORTS[self.sort_key][1 + down][:1].upper() + SORTS[self.sort_key][1 + down][1:],
-                     down == self.descending, self.sort_key, down) for down in (False, True)]]
+        choices = [[(tr(name), key == self.sort_key, key, None) for key, (name, *_) in SORTS.items()],
+                   [(text[:1].upper() + text[1:], down == self.descending, self.sort_key, down)
+                    for down in (False, True) for text in [tr(SORTS[self.sort_key][1 + down])]]]
         for section in choices:
             group = QActionGroup(self.sort_menu)
             for name, chosen, key, down in section:
@@ -2099,16 +2140,16 @@ class Window(QMainWindow):
                 if not file["missing"]:
                     menu.addAction(open_name(file, file["id"] in places)).triggered.connect(
                         lambda _=False, f=file: (self.open_file(book, f, self), self.reload()))
-            menu.addAction("Podrobnosti").triggered.connect(lambda: self.show_detail(book))
+            menu.addAction(tr("Podrobnosti")).triggered.connect(lambda: self.show_detail(book))
             if not book["missing"]:
-                menu.addAction("Ukázat ve složce").triggered.connect(lambda: show_in_folder(book["files"][0]["path"]))
+                menu.addAction(tr("Ukázat ve složce")).triggered.connect(lambda: show_in_folder(book["files"][0]["path"]))
             menu.addSeparator()
-        states = menu.addMenu("Stav" if len(books) == 1 else f"Stav pro {len(books)} knih")
+        states = menu.addMenu(tr("Stav") if len(books) == 1 else tr("Stav pro {} knih").format(len(books)))
         for key, name in STATUS_NAMES.items():
-            states.addAction(name).triggered.connect(lambda _=False, k=key: self.change(ids, status=k))
-        ratings = menu.addMenu("Hodnocení" if len(books) == 1 else f"Hodnocení pro {len(books)} knih")
+            states.addAction(tr(name)).triggered.connect(lambda _=False, k=key: self.change(ids, status=k))
+        ratings = menu.addMenu(tr("Hodnocení") if len(books) == 1 else tr("Hodnocení pro {} knih").format(len(books)))
         for number in range(5, -1, -1):
-            ratings.addAction(f"{stars(number)}  {number} z 5" if number else "Bez hodnocení").triggered.connect(
+            ratings.addAction(stars(number) + "  " + tr("{} z 5").format(number) if number else tr("Bez hodnocení")).triggered.connect(
                 lambda _=False, n=number: self.change(ids, rating=n))
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.popup(view.viewport().mapToGlobal(at))
@@ -2117,18 +2158,18 @@ class Window(QMainWindow):
         try:
             self.catalog.update(*ids, **values)
         except Exception as error:
-            self.failed("Změnu se nepodařilo uložit", error)
+            self.failed(tr("Změnu se nepodařilo uložit"), error)
         else:
-            self.statusBar().showMessage(f"Změněno knih: {len(ids)}", 5000)
+            self.statusBar().showMessage(tr("Změněno knih: {}").format(len(ids)), 5000)
         self.reload()
 
     def show_shortcuts(self):
         dialog = QDialog(self)
-        dialog.setWindowTitle("Klávesové zkratky")
+        dialog.setWindowTitle(tr("Klávesové zkratky"))
         grid = QGridLayout(dialog)
         grid.setSpacing(0)
         grid.setContentsMargins(EDGE, 4, EDGE, EDGE)
-        for row, line in enumerate(SHORTCUTS.splitlines()):
+        for row, line in enumerate(tr(SHORTCUTS).splitlines()):
             keys, _, what = line.partition("\t")
             for column, text in enumerate((keys, what) if what else (keys,)):
                 cell = label(text)
@@ -2138,7 +2179,7 @@ class Window(QMainWindow):
         dialog.exec()
 
     def choose_library(self):
-        if folder := QFileDialog.getExistingDirectory(self, "Složka s knihami", self.catalog.get("library") or ""):
+        if folder := QFileDialog.getExistingDirectory(self, tr("Složka s knihami"), self.catalog.get("library") or ""):
             self.catalog.set("library", os.path.normpath(folder))
             self.reload()
             self.scan()
@@ -2154,18 +2195,18 @@ class Window(QMainWindow):
     def open_file(self, book, file, parent):
         path = file["path"]
         if not os.path.isfile(path):
-            message(parent, "Soubor chybí", path, icon=QMessageBox.Icon.Warning)
+            message(parent, tr("Soubor chybí"), path, icon=QMessageBox.Icon.Warning)
             return
         if file["format"] in ("epub", "mobi", "azw"):
             try:
                 reader = Reader(None, book["title"], catalog.open_book(path, file["format"]), self.catalog,
                                 file["id"], self.catalog.places(book["id"]).get(file["id"]), book)
             except catalog.Protected:
-                message(parent, "Chráněná kniha", "Kniha je chráněná proti kopírování (DRM). Otevřete ji v aplikaci, kde jste ji koupili.")
+                message(parent, tr("Chráněná kniha"), tr("Kniha je chráněná proti kopírování (DRM). Otevřete ji v aplikaci, kde jste ji koupili."))
                 return
             except Exception as error:
                 yes = QMessageBox.StandardButton.Yes
-                if message(parent, "Knihu nelze zobrazit", f"{explain(error)}\n\nOtevřít ji ve výchozím programu?",
+                if message(parent, tr("Knihu nelze zobrazit"), explain(error) + "\n\n" + tr("Otevřít ji ve výchozím programu?"),
                            yes | QMessageBox.StandardButton.No, QMessageBox.Icon.Warning) != yes:
                     return
             else:
@@ -2178,7 +2219,7 @@ class Window(QMainWindow):
                 show_painted(reader)
                 return
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
-            message(parent, "Nelze otevřít", f"Windows nemá program pro soubory {file['format'].upper()}.",
+            message(parent, tr("Nelze otevřít"), tr("Windows nemá program pro soubory {}.").format(file["format"].upper()),
                     icon=QMessageBox.Icon.Warning)
 
     def reader_closed(self, reader):
@@ -2195,18 +2236,18 @@ class Window(QMainWindow):
             self.scan()
 
     def export(self, kind):
-        name, _ = QFileDialog.getSaveFileName(self, "Export", f"book-catalog.{kind}", f"{kind.upper()} (*.{kind})")
+        name, _ = QFileDialog.getSaveFileName(self, tr("Export"), f"book-catalog.{kind}", f"{kind.upper()} (*.{kind})")
         if name:
             try:
                 (self.catalog.export_csv if kind == "csv" else self.catalog.export_json)(name)
-                self.statusBar().showMessage(f"Uloženo: {name}", 5000)
+                self.statusBar().showMessage(tr("Uloženo: {}").format(name), 5000)
             except OSError as error:
-                self.failed("Export se nepodařil", error)
+                self.failed(tr("Export se nepodařil"), error)
 
     def show_problems(self):
         lines = [f"{f['path']}\n{explain(f['error'])}\n" for b in self.books for f in b["files"] if f["error"] and not f["missing"]]
         dialog = QDialog(self)
-        dialog.setWindowTitle("Nečitelné soubory")
+        dialog.setWindowTitle(tr("Nečitelné soubory"))
         dialog.resize(760, 420)
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(EDGE, EDGE, EDGE, EDGE)
@@ -2238,23 +2279,23 @@ class Window(QMainWindow):
         self.bar.hide()
         self.rescan.setEnabled(True)
         if isinstance(error, catalog.LibraryUnavailable):
-            self.statusBar().showMessage(f"Složka s knihami není dostupná: {error}. Katalog zůstává beze změny.")
+            self.statusBar().showMessage(tr("Složka s knihami není dostupná: {}. Katalog zůstává beze změny.").format(error))
             return
         if error:
-            self.failed("Načtení knihovny se nepodařilo", error)
+            self.failed(tr("Načtení knihovny se nepodařilo"), error)
             return
         watched, folders = set(self.watcher.directories()), set(result["folders"])
         if gone := watched - folders:
             self.watcher.removePaths(list(gone))
         self.to_watch = list(folders - watched)
         self.watch_more()
-        parts = [f"{name}: {result[key]}" for key, name in (("added", "nové"), ("updated", "změněné"), ("missing", "chybějící"))
+        parts = [f"{name}: {result[key]}" for key, name in (("added", tr("nové")), ("updated", tr("změněné")), ("missing", tr("chybějící")))
                  if result[key]]
         if result["busy"]:
-            parts.append(f"zatím nedostupné: {len(result['busy'])}")
+            parts.append(tr("zatím nedostupné: {}").format(len(result["busy"])))
         if result["unreadable"]:
-            parts.append(f"nepřístupné složky: {len(result['unreadable'])}")
-        self.statusBar().showMessage("Načteno. " + ", ".join(parts), 8000)
+            parts.append(tr("nepřístupné složky: {}").format(len(result["unreadable"])))
+        self.statusBar().showMessage(tr("Načteno.") + " " + ", ".join(parts), 8000)
         if result["added"] or result["updated"] or result["missing"] or self.moved_since_load():
             if QApplication.activeModalWidget():
                 self.settle.start(SETTLE_MS)  # do not replace the list under an open dialog, look again later
@@ -2299,6 +2340,7 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     apply_theme("system")
+    set_language("system")  # until the catalog with the setting is open
     QPixmapCache.setCacheLimit(200 * 1024)  # about 1,200 covers
     folder = catalog.data_folder()
     try:
@@ -2306,11 +2348,11 @@ def main():
         lock = QLockFile(str(folder / "app.lock"))
         lock.setStaleLockTime(0)
         if not lock.tryLock(100):
-            message(None, "Book Catalog", "Aplikace už běží.")
+            message(None, "Book Catalog", tr("Aplikace už běží."))
             return 0
         window = Window(folder, catalog.prepare(folder))
     except Exception as error:
-        message(None, "Book Catalog", f"Aplikaci se nepodařilo spustit.\n\n{error}", icon=QMessageBox.Icon.Critical)
+        message(None, "Book Catalog", tr("Aplikaci se nepodařilo spustit.") + f"\n\n{error}", icon=QMessageBox.Icon.Critical)
         return 1
     show_painted(window)
     return app.exec()
