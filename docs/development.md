@@ -66,7 +66,24 @@ A folder watcher starts another scan three seconds after the last change. A scan
 
 `open_book()` returns an `Epub` or `Mobi` object. The reader needs these methods from it: `chapters`, `contents()`, `html()`, `sizes()`, `resource()`, `link()`, `font_rules()`, `rules()`. `Epub` also has `font()`.
 
-In `app.py`, `Reader` is the window: panels, settings, moving through the book. `Page` is the text: it lays out headings, pictures, captions and line spacing. The book's own styles are worked out in `catalog.styled()`, which writes them into the elements in a form that Qt knows; anything not in `STYLES` is dropped. Widths of pictures go through `Reader.picture_rules()`, fonts through `Reader.publisher_rules()`. **Normalize** leaves the styles out, except hidden parts and widths of pictures. The rest is done partly in `catalog.py` (text sizes, blank page notes) and partly in `Page.find_headings()`.
+In `app.py`, `Reader` is the window: panels, settings, moving through the book. `Page` is the text. A section gets on the screen like this:
+
+1. `html()` returns the text. For MOBI, `mobi_styles()` first turns the `width` and `height` of paragraphs, which are the first line indent and the space above, into styles.
+2. `catalog.styled()` works out which styles of the book hold for each element and writes them into it in pixels. Anything not in `STYLES` is dropped, colors always. With **Normalize** only `NORMAL` is left: hidden parts and raised or lowered text.
+3. `Reader.load()` adds the default look, the widths of pictures (`picture_sizes()`, `picture_rules()`) and the fonts of the book (`publisher_rules()`).
+4. `Page.typeset()` changes the finished document: headings, captions, pictures, lists, tables, alignment and line spacing.
+
+Boxes and blocks with text flowing around them become tables with one cell, because Qt draws a line or a float around nothing else. A block floats only when a line of some 40 letters (`BESIDE`) fits next to it.
+
+`catalog.note()` decides whether a link leads to a note, and `Reader.show_note()` shows it in a bubble. EPUB 3 marks notes. Elsewhere the note has to begin with the number of the link, or be an item of a list while the number is raised. This keeps out indexes, contents and links back to the text. Only the first paragraph of a note marked by an anchor is shown.
+
+### Traps in Qt text
+
+- Qt lays out a long text bit by bit. Changing a paragraph before it has finished can leave the end of the section invisible, so call `documentSize()` first, as `Page.fit()` does.
+- Make changes to the document inside one edit block. Otherwise Qt lays out the whole text after each of them.
+- It takes `justify` only from the `align` attribute, and lengths in CSS only in pixels.
+- It forgets the bottom margin of `div` and `blockquote`; `styled()` hands it to the next element.
+- It knows neither `display: none` nor small capitals that look right; `styled()` cuts out the first and builds the second.
 
 ## Rules worth keeping
 
@@ -97,6 +114,15 @@ Versions are locked in `uv.lock` with checksums. Only ready-made packages (wheel
 ## Checking changes on screen
 
 The tests use Qt's `offscreen` platform, whose fonts differ from the real ones. To check the look without windows popping up, use the normal platform, set `WA_DontShowOnScreen` on each window and call `grab()`.
+
+`samples.py` does this for the reader. It renders a sample book with every element, and sections of real books you name, and puts the changed pages next to the old ones:
+
+```
+.venv\Scripts\python samples.py before "C:\Books\a.epub#8,13"
+.venv\Scripts\python samples.py after --against before "C:\Books\a.epub#8,13"
+```
+
+Run the first command before the change and the second after it. Add `--normalize` to see the pages with Normalize on.
 
 ## License
 

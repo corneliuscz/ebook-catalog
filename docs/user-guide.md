@@ -75,7 +75,7 @@ Open a book with **Read** in its details, with the right-click menu, or with `Ct
 
 ### Reading settings
 
-The **Aa** button opens the reading settings: page color, text size, line spacing, text width and font. They apply to all books. Until you pick a page color, the reader follows the colors of the app. **Publisher’s font** uses the fonts that come with the book.
+The **Aa** button opens the reading settings: page color, text size, line spacing, text width and font. They apply to all books, and a click outside them closes them. Until you pick a page color, the reader follows the colors of the app. **Publisher’s font** uses the fonts that come with the book.
 
 **Alignment** sets the usual text: as the book has it, to the left, or justified. Centered text and text on the right stay where the book puts them.
 
@@ -93,7 +93,7 @@ The **Aa** button opens the reading settings: page color, text size, line spacin
 | `←`, `→` | Previous and next section |
 | `Ctrl++`, `Ctrl+−`, `Ctrl+0` | Larger, smaller and default text |
 | `Ctrl` + mouse wheel | Text size |
-| `Esc` | Close the reading settings, then the book |
+| `Esc` | Close the note or the reading settings, then the book |
 
 ## Change the look
 
