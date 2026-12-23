@@ -171,6 +171,7 @@ QPushButton#flat:hover { background: %(hover)s; }
 QPushButton#flat:checked { background: %(selected)s; }
 QPushButton#flat:focus { border-color: %(accent)s; }
 QScrollArea#panel { background: %(window)s; border: 1px solid %(border)s; border-radius: 10px; padding: 4px; }
+QFrame#note { background: %(page)s; border: 1px solid %(border)s; border-radius: 10px; }
 QWidget#sheet { background: %(window)s; }
 QToolButton#swatch { padding: 8px 0 6px; }
 QToolButton#swatch:checked { border-color: %(accent)s; background: %(selected)s; }
@@ -1837,7 +1838,7 @@ class Reader(QDialog):
                       f"margin-top: {above}px; margin-bottom: {below}px; }}\n")
         try:
             text, found = self.book.html(chapter, normalize), self.book.rules(chapter)
-            text = catalog.styled(text, found, self.page.size_, {"display"} if normalize else catalog.STYLES, self.page.column())
+            text = catalog.styled(text, found, self.page.size_, catalog.NORMAL if normalize else catalog.STYLES, self.page.column())
             if normalize or not found:  # else catalog.styled does it
                 cells = ", ".join(["table", *(f"td h{level}" for level in range(1, 7))])
                 rules += f"{cells} {{ font-size: {catalog.TAG_SIZES['table'] * self.page.size_:.0f}px; }}\n"
@@ -1936,9 +1937,51 @@ class Reader(QDialog):
         self.page.setFocus()
 
     def follow(self, url):
-        target = self.book.link(self.page.chapter, url.toString(QUrl.ComponentFormattingOption.FullyEncoded))
-        if target:
+        url = url.toString(QUrl.ComponentFormattingOption.FullyEncoded)
+        try:
+            note = catalog.note(self.book, self.page.chapter, url)
+        except Exception:  # a damaged part of the book; going there says so
+            note = None
+        if note:
+            self.show_note(*note)
+        elif target := self.book.link(self.page.chapter, url):
             self.go(*target)
+
+    def show_note(self, chapter, anchor, note):
+        """A note in a bubble next to its number. A click elsewhere or Escape closes it."""
+        bubble = QWidget(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        bubble.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # for the round corners
+        bubble.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        text = QTextBrowser(accessibleName=tr("Text poznámky"))
+        text.setFrameShape(QTextBrowser.Shape.NoFrame)
+        size = max(13, round(0.9 * self.page.size_))
+        text.setStyleSheet(f"QTextBrowser {{ font-family: '{self.page.font().family()}'; font-size: {size}px; }}")
+        text.document().setDocumentMargin(0)
+        text.document().setDefaultStyleSheet("p { margin: 0 0 6px 0; }")
+        text.setHtml(note)
+        whole = QPushButton(tr("Přejít na poznámku"), objectName="flat", autoDefault=False)
+        whole.clicked.connect(lambda: (bubble.close(), self.go(chapter, anchor)))
+        frame, around = QFrame(objectName="note"), QVBoxLayout(bubble)
+        around.setContentsMargins(0, 0, 0, 0)
+        around.addWidget(frame)
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(16, 14, 16, 8)
+        layout.addWidget(text)
+        layout.addWidget(whole, 0, Qt.AlignmentFlag.AlignRight)
+        width = min(24 * size, self.page.width() - 32)
+        text.document().setTextWidth(width - 34)
+        text.setFixedHeight(min(math.ceil(text.document().size().height()) + 4, self.page.height() // 2))
+        bubble.setFixedWidth(width)
+        bubble.adjustSize()
+        line, view = self.page.cursorRect(), self.page.viewport()
+        corner = view.mapTo(self, line.bottomLeft()) - QPoint(width // 2, -6)
+        if corner.y() + bubble.height() > self.height() - 8:
+            corner.setY(max(8, view.mapTo(self, line.topLeft()).y() - bubble.height() - 6))
+        corner.setX(max(8, min(corner.x(), self.width() - width - 8)))
+        bubble.move(self.mapToGlobal(corner))
+        bubble.show()
+        text.setFocus()
+        self.note = bubble
 
 
 # ── Book detail ───────────────────────────────────────────────────────────

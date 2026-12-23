@@ -336,6 +336,14 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>Section {} of {}</translation>
     </message>
     <message>
+        <source>Text poznámky</source>
+        <translation>Text of the note</translation>
+    </message>
+    <message>
+        <source>Přejít na poznámku</source>
+        <translation>Go to the note</translation>
+    </message>
+    <message>
         <source>Bez obálky</source>
         <translation>No cover</translation>
     </message>

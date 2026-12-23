@@ -1473,6 +1473,59 @@ class Windows(Base):
         reader.close()
         self.assertEqual(missing, [False])
 
+    def test_notes(self):
+        body = ('<h2>Nadpis<sup><a href="#h">1</a></sup></h2>'
+                '<p id="back">Text<a id="r1" href="#n1">1</a> a <sup><a href="#n2">2</a></sup> a <a epub:type="noteref" href="#n3">x</a>.</p>'
+                '<p>Rejstřík: <a href="#p136">136</a>, <a href="#back">1</a>, <a href="#h">1</a>, <a href="#nic">7</a>, <a href="#n1">viz</a></p>'
+                '<p><a href="#n1">1</a> Obsah</p><p id="p136">Strana, kde 136 je uvnitř.</p><h3 id="h">1 Kapitola</h3>'
+                '<div id="n1"><p><a href="#r1">1</a>. První <i class="k">kurzíva</i> <img src="x"/>text. <a href="#r1">↩</a></p></div>'
+                '<ol><li>Jiná</li><li id="n2">Druhá &amp; poslední</li></ol><aside id="n3" epub:type="footnote"><p>Třetí</p><p>dva</p></aside>')
+        make_epub(self.lib / "a.epub", body=body)
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        def note(url):
+            found = catalog.note(book, 0, url)
+            return found and " ".join(found[2].split())
+        self.assertEqual(note("#n1"), "<div><p>1. První <i>kurzíva</i> text. </p></div>")
+        self.assertEqual(note("#n2"), "Druhá &amp; poslední")
+        self.assertIn("<p>Třetí</p><p>dva</p>", note("#n3"))
+        for url in ("#p136", "#back", "#h", "#nic", "#r1", "c%201.xhtml", "http://a.cz/#n1"):
+            self.assertIsNone(note(url), url)
+
+        reader = app.Reader(None, "a", book, self.cat)
+        reader.show()
+        reader.follow(QUrl("#n1"))
+        self.assertTrue(reader.note.isVisible())
+        self.assertIn("První kurzíva", reader.note.findChild(app.QTextBrowser).toPlainText())
+        QTest.keyClick(reader.note.findChild(app.QTextBrowser), Qt.Key.Key_Escape)
+        self.assertFalse(reader.note.isVisible())
+        self.assertTrue(reader.isVisible())
+        spot = next(QPoint(x, y) for y in range(0, 300, 4) for x in range(0, reader.page.viewport().width(), 3)
+                    if reader.page.anchorAt(QPoint(x, y)) == "#n1")
+        QTest.mouseClick(reader.page.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+        above = reader.note.y() - reader.page.viewport().mapToGlobal(spot).y()
+        self.assertTrue(0 < above < 40, above)  # right under the number
+        with mock.patch.object(reader, "go") as go:
+            reader.note.findChild(app.QPushButton).click()
+        go.assert_called_once_with(0, "n1")
+        reader.close()
+
+    def test_normalize_keeps_raised_numbers(self):
+        text = catalog.styled('<h2>N</h2><p class="n">a<span class="n">1</span></p>', catalog.css_rules(".n { vertical-align: super; color: red }"), 20,
+                              catalog.NORMAL)
+        self.assertIn('<h2>N</h2>', text)
+        self.assertIn('<span style="vertical-align: super" class="n">1</span>', text)
+
+    def test_notes_in_mobi(self):
+        """The anchors stand before the paragraph, behind the text of the note or behind its item in a list."""
+        class Book:
+            text = ('<p>Věta<a name="fp1"></a><a href="#fp2">1</a> a<a href="#fp3">2</a> a<sup><small><a href="#fp4">3</a></small></sup></p>'
+                    '<a name="fp2"></a><p width="1em"><a href="#fp1"><font size="2">1</font></a> Před</p><p>2. Za<a name="fp3"></a></p>'
+                    '<ol><li value="3">Seznam</li><a name="fp4"></a><li value="4">Další</li></ol>')
+            def html(self, chapter): return self.text
+            def link(self, chapter, url): return 0, url[1:]
+        self.assertEqual([(catalog.note(Book(), 0, f"#fp{n}") or [None])[-1] for n in (1, 2, 3, 4)],
+                         [None, "<p>1 Před</p>", "<p>2. Za</p>", "Seznam"])
+
     def test_pictures_beside_the_text(self):
         css = ("img, .a { width: 100% } .a, .wide, .own { float: right } .a { width: 45% } .wide { width: 80% } .own { width: 30% } "
                ".h { display: none }")

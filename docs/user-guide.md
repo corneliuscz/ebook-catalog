@@ -70,6 +70,7 @@ Open a book with **Read** in its details, with the right-click menu, or with `Ct
 - The arrows beside the text, or the `←` and `→` keys, go to the previous and next section. Within a section, scroll.
 - **Section 5 of 16** at the bottom counts the parts of the book's file. The cover and the title page count too, so the number can differ from the chapter number.
 - The button at the top left opens the contents, where you can search chapter names.
+- Clicking the number of a note shows the note in a bubble. **Go to the note** opens the place where it stands in the book; a click elsewhere or `Esc` closes the bubble.
 - **Finished** appears in the last section. It marks the book as read, offers a rating, and the book starts from the beginning next time.
 
 ### Reading settings

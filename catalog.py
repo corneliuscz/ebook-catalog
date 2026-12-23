@@ -390,6 +390,7 @@ STYLES = {"text-align", "font-style", "font-weight", "font-variant", "font-size"
           "vertical-align", "list-style-type", "display", "text-indent", "width", "visibility", "float",
           "border", "border-style", "border-width", "background", "background-color",
           *(f"{space}-{side}" for space in ("margin", "padding") for side in ("top", "right", "bottom", "left"))}
+NORMAL = {"display", "vertical-align"}  # what Normalize leaves: hidden parts and raised numbers of notes
 SIZES = {"xx-small": 0.6, "x-small": 0.75, "small": 0.89, "medium": 1, "large": 1.2, "x-large": 1.5, "xx-large": 2}
 TAG_SIZES = {"h1": 1.8, "h2": 1.5, "h3": 1.25, "h4": 1.1, "h5": 1, "h6": 1, "small": 0.8, "big": 1.2, "table": 0.9}
 LISTS = {"none", "disc", "circle", "square", "decimal", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman"}
@@ -447,6 +448,7 @@ class Element:
         self.above, self.below = ABOVE.get(tag, 0), ABOVE.get(tag, 0)  # space in pixels
         self.rule = None  # width of a line, as an attribute
         self.gap = False  # an invisible line
+        self.shift = ""  # style of raised or lowered text
         self.beside = parent.beside if parent else 0  # width of the block that text flows around, in pixels
         self.smallest = 0.8 if tag == "table" else parent.smallest if parent else 0.7
         self.box, self.boxed = "", parent is not None and parent.boxed  # tags that draw a box around it; whether it is in one
@@ -492,7 +494,7 @@ class Element:
             self.root, self.scale = 1 / self.scale if value.endswith(("px", "pt")) else 1.0, 1.0
         if found.get("vertical-align") in ("super", "sub") and self.tag not in ("img", "td", "th", "tr"):
             css.append(f"vertical-align: {found['vertical-align']}")
-            self.raised = True
+            self.raised, self.shift = True, css[-1]
         self.raised = self.raised or self.tag in ("sup", "sub")  # Qt makes these smaller itself
         if not self.raised and (self.scale != parent.scale or self.tag in TAG_SIZES or "font-size" in inline):
             css.append(f"font-size: {self.shown() * size:.0f}px")
@@ -754,6 +756,11 @@ def styled(text, rules, size, wanted=STYLES, width=600):
             extra = f' align="{"left" if justified_heading else element.align}"'
         if wanted is STYLES and css:
             attributes = with_style(attributes, css)
+        elif element.shift:
+            css = element.shift
+            attributes = with_style(attributes, css)
+        elif wanted is not STYLES:
+            css = ""
         if wanted is STYLES and "float" in attributes:
             attributes = re.sub(r"(?i)\bfloat(?=\s*:)", "x-float", attributes)  # Qt would leave no space around it
             extra = extra or " "
@@ -814,6 +821,85 @@ def body_html(text):
     text = re.sub(r"(?i)</(?:section|figure|figcaption|article|aside|header|footer|nav)\s*>", r"\g<0></div>", text)
     # Qt has no XHTML mode: an empty <a id="x"/> would swallow the text after it.
     return re.sub(r"<(a|span|div|p|i|b|em|strong)\b([^<>]*)/>", r"<\1\2></\1>", text)
+
+
+BLOCK = re.compile(r"(?i)<(/?)(p|div|li|dd|dt|td|th|tr|table|ul|ol|dl|aside|section|blockquote|h[1-6])\b([^<>]*)>")
+NOTE_TAGS = r"(?i)<(?!/?(?:p|div|br|i|em|b|strong|cite|sup|sub|ul|ol|li|blockquote)\b)[^<>]*>"
+
+
+def note(book, chapter, url):
+    """The note that a link in the text leads to: (chapter, anchor, its text as simple HTML), None for other links.
+    EPUB 3 marks them. In other books the note begins with the number of the link, or it is an item of a numbered list
+    and the number is raised. Numbers of pages in an index and links from the note back to the text are no notes."""
+    def bare(text):
+        return html.unescape(re.sub(r"<[^<>]*>|\s|&nbsp;|&#160;|[\xa0↩↑⏎↵←\ufe0e]", "", text))
+
+    place = book.link(chapter, url)
+    if not place or not place[1]:
+        return None
+    text = book.html(chapter)
+    wanted = urllib.parse.unquote(url)
+    link = next((m for m in re.finditer(r"(?is)<a\b([^<>]*)>(.{0,300}?)</a>", text)
+                 if urllib.parse.unquote(html.unescape(attribute(m[1], "href"))) == wanted), None)
+    if not link:
+        return None
+    number = re.fullmatch(r"[\[(]?(\d{1,4}|[*†‡§]+)[\])]?[.:]?", bare(link[2]))
+    marked = "noteref" in link[1]
+    line = max((m.end() for m in BLOCK.finditer(text, 0, link.start())), default=0)
+    if not marked and (not number or not bare(text[line:link.start()])):
+        return None
+    raised = "<sup" in link[2] or text.rfind("<sup", line, link.start()) > text.rfind("</sup", line, link.start())
+
+    text = book.html(place[0])
+    target = next((m for m in re.finditer(r"<(\w+)\b([^<>]*)>", text)
+                   if urllib.parse.unquote(place[1]) in (attribute(m[2], "id"), attribute(m[2], "name"))), None)
+    if not target:
+        return None
+    start = BLOCK.match(text, target.start())
+    if number and raised and (item := re.compile(rf"""(?i)<li\b[^<>]*\bvalue=["']?{re.escape(number[1])}\b""").search(
+            text, max(0, target.start() - 5000), target.end() + 500)):
+        start = BLOCK.match(text, item.start())  # in MOBI the anchor can stand behind the item
+    elif not start:
+        last = None
+        for last in BLOCK.finditer(text, 0, target.start()):
+            pass
+        start = last if last and not last[1] else next((m for m in BLOCK.finditer(text, target.end()) if not m[1]), None)
+        if last and last[1] and start and bare(text[target.end():start.start()]):
+            return None
+    if not start or start[2].lower().startswith("h"):
+        return None
+    end, found = start.end(), ""
+    for _ in range(4):  # the number alone can have a paragraph of its own
+        depth = 1
+        for tag in BLOCK.finditer(text, end):
+            if start[2].lower() == "p" and not tag[1]:  # a paragraph never closed
+                end = tag.start()
+                break
+            depth += 0 if tag[2].lower() != start[2].lower() else -1 if tag[1] else 1
+            if not depth:
+                end = tag.end()
+                break
+        else:
+            end = len(text)
+        found = bare(text[start.start():end])
+        following = next((m for m in BLOCK.finditer(text, end) if not m[1]), None)
+        if not following or found and (not number or found.strip("[]().:") != number[1]):
+            break
+        end = following.end()
+        start = following if not found else start
+    typed = marked or re.search(r"(?:foot|end|rear)note\b", target[2] + start[3])
+    same = number and (re.match(rf"[\[(]?{re.escape(number[1])}(?!\d)", found) or attribute(start[3], "value") == number[1])
+    if not found or len(found) > 20_000 or not (typed or same or raised and start[2].lower() == "li"):
+        return None
+    # shortcut: only the first paragraph of a note marked by an anchor; the reader offers to go to the whole note.
+    simple = re.sub(r"(?is)<a\b[^<>]*>(?:[\s\[]|<[^<>]*>)*[↩↑⏎↵←]\ufe0e?(?:[\s\]]|<[^<>]*>)*</a>", "", text[start.start():end])
+    simple = re.sub(NOTE_TAGS, "", simple)
+    return *place, re.sub(r"<(/?\w+)[^<>]*>", r"<\1>", re.sub(r"(?i)</?(?:li|blockquote)\b[^<>]*>", "", simple))
+
+
+def attribute(attributes, name):
+    found = re.search(rf"""(?i)(?<![\w:-]){name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", attributes)
+    return next(filter(None, found.groups()), "") if found else ""
 
 
 def read_docx(path):
