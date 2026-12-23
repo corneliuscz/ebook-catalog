@@ -59,16 +59,16 @@ Ve čtečce
 Ctrl+← a Ctrl+→\tPředchozí a další část
 Ctrl++, Ctrl+−, Ctrl+0\tVelikost písma""")
 
-# Neutral greys; the green is left for what is active: buttons, progress, the chosen item.
-LIGHT = {"window": "#ffffff", "side": "#fbfbfa", "field": "#ffffff", "button": "#f5f5f4", "hover": "#eaeae8",
-         "border": "#d4d4d2", "text": "#1a1a1a", "muted": "#666666", "accent": "#3a5a40", "primary": "#3a5a40",
-         "primary_hover": "#4b7052", "primary_down": "#294230",
-         "selected": "#e5e6e4", "grid": "#e8e8e8", "card": "#ffffff", "blank": "#929492", "star": "#9a5b13", "danger": "#b3261e",
+# Neutral greys; the blue of the icon is left for what is active: buttons, progress, the chosen item.
+LIGHT = {"window": "#ffffff", "side": "#fbfbfa", "field": "#ffffff", "button": "#f5f5f4", "hover": "#e9eaeb",
+         "border": "#d4d4d2", "text": "#1a1a1a", "muted": "#666666", "accent": "#2f5680", "primary": "#35618e",
+         "primary_hover": "#4273a5", "primary_down": "#274a6e",
+         "selected": "#e3e7eb", "grid": "#e8e8e8", "card": "#ffffff", "blank": "#909396", "star": "#9a5b13", "danger": "#b3261e",
          "page": "#faf9f7"}
-DARK = {"window": "#1f1f1f", "side": "#1a1a1a", "field": "#2a2a2a", "button": "#2d2d2d", "hover": "#393a39",
-        "border": "#474847", "text": "#e6e6e4", "muted": "#a6a7a6", "accent": "#a5c2a9", "primary": "#48684e",
-        "primary_hover": "#597b5f", "primary_down": "#38533d",
-        "selected": "#3a3d3b", "grid": "#151515", "card": "#262626", "blank": "#515351", "star": "#e0ac55", "danger": "#f59a92",
+DARK = {"window": "#1f1f1f", "side": "#1a1a1a", "field": "#2a2a2a", "button": "#2d2d2d", "hover": "#393a3b",
+        "border": "#46484a", "text": "#e6e6e4", "muted": "#a5a7a9", "accent": "#a3c0de", "primary": "#3b638d",
+        "primary_hover": "#4a75a3", "primary_down": "#2e4f72",
+        "selected": "#373c42", "grid": "#151515", "card": "#262626", "blank": "#505356", "star": "#e0ac55", "danger": "#f59a92",
         "page": "#1c1c1c"}
 ASSETS = (HERE / "assets").as_posix()
 colors = dict(LIGHT)  # the active set, changed in place by apply_theme
