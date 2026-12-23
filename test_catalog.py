@@ -1409,6 +1409,51 @@ class Windows(Base):
             self.assertFalse(page.find(words).block().blockFormat().alignment() & Qt.AlignmentFlag.AlignRight)
             reader.close()
 
+    def test_boxes(self):
+        def boxed(css, body='<div class="b"><p>x</p></div>'):
+            text = catalog.styled(body, [(".b", css)], 20)
+            self.assertEqual((text.count("<table"), text.count("</table>")), (1, 1) if "<table" in text else (0, 0))
+            return "<table" in text
+        for css in ("border: 1px solid black", "border: solid #000", "border: .5pt dotted rgb(0, 0, 0)", "background: #eee",
+                    "border-style: solid; border-width: 1px", "background-color: rgba(1, 2, 3, 0.2)"):
+            self.assertTrue(boxed(css), css)
+        for css in ("border: 0", "border: none", "border: 0 solid", "border-style: solid; border-width: 0", "border-top: 1px solid",
+                    "border-style: solid; border-width: 0 0 0 2px", "background: white", "background: transparent",
+                    "background-color: #ffffff", "border-color: red", "border: 1px solid; display: none"):
+            self.assertFalse(boxed(css), css)
+        self.assertTrue(boxed("border: 1px solid", '<div class="b"><p>x</p><div class="b">y</div></div>'))  # one is enough
+        self.assertTrue(boxed("border: 1px solid", '<div class="b"><p>x</p>'))  # never closed
+        self.assertFalse(boxed("border: 1px solid", '<p class="b">x</p>'))
+
+    def test_tables(self):
+        longest = "nejneobhospodařovávatelnějšími"
+        body = ('<table><tr><th>Rok</th><th>Text</th><th>Počet</th></tr><tr><td>1976</td><td>' + "Dlouhý popis. " * 30 + longest
+                + '</td><td align="right">15,000</td></tr><tr><td>1982</td><td><p>a</p><p>b</p></td><td>2</td></tr></table>'
+                '<p><img src="img/cover.png"/></p><table><tr><td>První</td><td>x</td></tr></table>')
+        make_epub(self.lib / "a.epub", body=body)
+        self.cat.set("reader_size", 20)
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.resize(860, 800)
+        reader.show()
+        for normalize in (True, False):
+            reader.change_text(reader_normalize=normalize)
+            qt.processEvents()
+            document = reader.page.document()
+            table = document.rootFrame().childFrames()[0]
+            line = lambda row, table=table: table.cellAt(row, 0).format().toTableCellFormat()
+            self.assertEqual([line(row).bottomBorder() for row in range(3)], [1, 1, 0])
+            self.assertEqual([line(row).bottomBorderBrush().color().name() for row in range(2)],
+                             [reader.look["muted"], reader.look["border"]])
+            self.assertEqual((line(1).leftPadding(), line(1).topPadding()), (12, 6))
+            self.assertEqual(app.QFontInfo(document.find("1976").charFormat().font()).pixelSize(), 18)
+            self.assertEqual(table.cellAt(2, 1).firstCursorPosition().blockFormat().topMargin(), 0)
+            self.assertEqual(table.cellAt(2, 1).lastCursorPosition().blockFormat().bottomMargin(), 0)
+            for words in ("1976", "15,000", "Počet"):  # not broken by the long text next to them
+                self.assertEqual(document.find(words).block().layout().lineCount(), 1, words)
+            self.assertEqual(reader.page.horizontalScrollBar().maximum(), 0)
+            self.assertFalse(reader.page.captions)  # a cell under a picture is not its caption
+        reader.close()
+
     def test_click_elsewhere_closes_the_settings(self):
         make_epub(self.lib / "a.epub")
         reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)

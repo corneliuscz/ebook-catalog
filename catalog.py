@@ -388,14 +388,17 @@ def css_rules(css):
 # element and writes the result into it, in units and attributes that Qt understands.
 STYLES = {"text-align", "font-style", "font-weight", "font-variant", "font-size", "text-transform", "letter-spacing",
           "vertical-align", "list-style-type", "display", "text-indent", "width", "visibility",
+          "border", "border-style", "border-width", "background", "background-color",
           *(f"{space}-{side}" for space in ("margin", "padding") for side in ("top", "right", "bottom", "left"))}
 SIZES = {"xx-small": 0.6, "x-small": 0.75, "small": 0.89, "medium": 1, "large": 1.2, "x-large": 1.5, "xx-large": 2}
-TAG_SIZES = {"h1": 1.8, "h2": 1.5, "h3": 1.25, "h4": 1.1, "h5": 1, "h6": 1, "small": 0.8, "big": 1.2}
+TAG_SIZES = {"h1": 1.8, "h2": 1.5, "h3": 1.25, "h4": 1.1, "h5": 1, "h6": 1, "small": 0.8, "big": 1.2, "table": 0.9}
 LISTS = {"none", "disc", "circle", "square", "decimal", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman"}
 ALIGNED = {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th", "dt", "dd", "blockquote", "body"}
 LISTED = {"ul", "ol", "li", "dl", "dt", "dd"}  # their distances above and below come from the book, the indent is ours
 SPACED = ALIGNED - LISTED - {"td", "th", "body"}  # all their margins come from the book
 ABOVE = {"p": 12, "ul": 12, "ol": 12, "blockquote": 12}  # what Qt leaves above them and below, in pixels
+BOXES = {"div", "section", "aside", "blockquote"}
+BOX = 0.8  # space between the line of a box and its text in multiples of the text size
 QUOTE = 1.5  # indent of quotations and lists in multiples of the text size
 EMPTY = {"br", "img", "hr", "col", "input", "wbr", "area", "meta", "link", "source"}
 
@@ -422,6 +425,19 @@ def length(value, em, root=1.0):
     return None
 
 
+END_BOX = "</td></tr></table>"
+
+
+def is_box(found):
+    """Whether the book draws a line all round an element or gives it a background."""
+    paper = found.get("background-color") or found.get("background", "")
+    if paper and not re.search(r"transparent|none|white|inherit|initial|unset|url|#fff\b|#ffffff|\(\s*255\s*,\s*255\s*,\s*255|^0", paper):
+        return True
+    line = re.sub(r"\([^)]*\)", "", " ".join(found.get(name, "") for name in ("border", "border-style", "border-width")))
+    return bool(re.search(r"solid|dotted|dashed|double|groove|ridge|inset|outset", line)
+                and not re.search(r"none|hidden|(?<![\w.#])0(?:px|em|pt)?(?![\w.])", line))
+
+
 class Element:
     """An element with everything that decides about its look. Elements that would come out the same share one."""
     def __init__(self, parent, before, tag, classes=(), name=""):
@@ -430,6 +446,8 @@ class Element:
         self.above, self.below = ABOVE.get(tag, 0), ABOVE.get(tag, 0)  # space in pixels
         self.rule = None  # width of a line, as an attribute
         self.gap = False  # an invisible line
+        self.smallest = 0.8 if tag == "table" else parent.smallest if parent else 0.7
+        self.box, self.boxed = "", parent is not None and parent.boxed  # tags that draw a box around it; whether it is in one
         self.capitals = ""  # style of the small letters where the book wants small capitals
         self.indent, self.left, self.inset = 0, 0, 0  # of the first line, of the left edge, and what both edges take, in pixels
 
@@ -455,7 +473,7 @@ class Element:
 
     def shown(self):
         """The size of the text, but never unreadable or huge."""
-        return min(max(self.scale, 0.7), 2.5)
+        return min(max(self.scale, self.smallest), 2.5)
 
     def dress(self, found, inline, size, width):
         """Count the look from the values that won. size of the text and width of the column are in pixels."""
@@ -502,11 +520,14 @@ class Element:
             if re.fullmatch(r"\d+\.?\d*%", value):
                 return width / size * float(value[:-1]) / 100
             return 0 if value == "auto" else length(value, self.scale, self.root)
-        for side in ("top", "bottom", "left", "right") if self.tag in SPACED else ("top", "bottom") if self.tag in LISTED else ():
+        box, outside = self.tag in BOXES and not self.boxed and is_box(found), []
+        for side in ("top", "bottom", "left", "right") if self.tag in SPACED or box else ("top", "bottom") if self.tag in LISTED else ():
             space, inner = distance(found.get(f"margin-{side}", "")), distance(found.get(f"padding-{side}", "")) or 0
             if space is None and self.tag == "blockquote" and side in ("left", "right"):
                 space = QUOTE
-            if inner and self.tag in SPACED:
+            if box:
+                space = max(space or 0, BOX) if side in ("top", "bottom") else space
+            elif inner and self.tag in SPACED:
                 space = inner + (ABOVE.get(self.tag, 0) / size if space is None and side in ("top", "bottom") else space or 0)
             if space is not None:
                 space = min(max(space, 0), 4) * size
@@ -518,7 +539,12 @@ class Element:
                     space = min(space, max(0.4 * width - self.inset, 0))
                     self.inset += space
                     self.left += space if side == "left" else 0
-                css.append(f"margin-{side}: {space:.0f}px")
+                (outside if box else css).append(f"margin-{side}: {space:.0f}px")
+        if box:  # Qt draws lines only around tables
+            self.boxed, self.left, self.below = True, 0, 0
+            self.inset += 2 * BOX * size
+            self.box = (f'<table border="1" cellspacing="0" cellpadding="{BOX * size:.0f}" width="100%" '
+                        f'style="{"; ".join(outside)}"><tr><td>')
         self.indent, value = parent.indent, length(found.get("text-indent", ""), self.scale, self.root)
         if value is not None:
             self.indent = min(value, 4) * size
@@ -650,6 +676,8 @@ def styled(text, rules, size, wanted=STYLES, width=600):
             out.append(whole)
             at = next((i for i in range(len(stack) - 1, 0, -1) if stack[i][1] == tag), 0)
             if at:
+                if any(s[0].box for s in stack[at:]):
+                    out.append(END_BOX)
                 hidden = next((s[2] for s in stack[at:at + 1] if s[0].hidden), None)
                 if tag in ("div", "blockquote") and hidden is None:
                     below = max(below, stack[at][0].below)
@@ -691,6 +719,8 @@ def styled(text, rules, size, wanted=STYLES, width=600):
             continue
         if not empty:
             stack.append([element, tag, len(out), None])
+            if element.box:
+                out.append(element.box)
         extra, css = "", element.css
         if below > element.above and tag in ("p", "div", "ul", "ol", "dl", "blockquote"):
             css += f"{'; ' if css else ''}margin-top: {below:.0f}px"
@@ -707,6 +737,8 @@ def styled(text, rules, size, wanted=STYLES, width=600):
         if wanted is STYLES and css:
             attributes = with_style(attributes, css)
         out.append(f"<{piece[2]}{extra}{attributes}>" if extra or css or element.rule else whole)
+    if any(s[0].box for s in stack):
+        out.append(END_BOX)
     return "".join(out)
 
 

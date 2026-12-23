@@ -16,8 +16,10 @@ from PySide6.QtCore import (QT_TR_NOOP, QAbstractTableModel, QCollator, QItemSel
                             QLibraryInfo, QLocale, QLockFile, QModelIndex,
                             QEasingCurve, QEvent, QPoint, QPropertyAnimation, QSignalBlocker, QRect, QRectF, QSize, Qt, QThread, QTimer, QTranslator, QUrl,
                             QVariantAnimation, Signal)
-from PySide6.QtGui import (QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QFontInfo, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath,
-                           QPixmap, QPixmapCache, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextLength, QTextListFormat)
+from PySide6.QtGui import (QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QFontInfo,
+                           QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPixmap, QPixmapCache,
+                           QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
+                           QTextFrameFormat, QTextLength, QTextListFormat, QTextTable)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
                                QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
@@ -724,6 +726,7 @@ class Page(QTextBrowser):
     publisher = False  # every paragraph can have a font of its own
     captions = headings = ()  # cursors in the captions under pictures and in the big text of headings
     alignment = None  # of the usual text: "left", "justify", or as the book has it
+    look = colors
     credits = ()  # (cursor, width of the picture, its limit) of the short lines at the left edge of a picture
 
     def resizeEvent(self, event):
@@ -773,15 +776,19 @@ class Page(QTextBrowser):
     def typeset(self, text, normalize, styled):
         self.captions, self.headings, self.credits = [], [], []
         self.setHtml(text)
+        changes = QTextCursor(self.document())
+        changes.beginEditBlock()  # all at once, or Qt would lay out the whole text after each of them
         self.settle_sizes(styled)
         if "<img" in text.lower():
             self.place_pictures()
             self.find_captions()
         self.find_headings(marked=not normalize)
         self.indent_lists()
+        self.rule_tables()
         if self.alignment:
             self.align()
         self.space_lines()
+        changes.endEditBlock()
         self.fit()  # the credits need to know the width
 
     def settle_sizes(self, styled):
@@ -815,6 +822,94 @@ class Page(QTextBrowser):
                 widest = max(widest, letters.horizontalAdvance(items.itemText(block)) + 0.5 * self.size_)
             block = block.next()
         self.document().setIndentWidth(widest)
+
+    def rule_tables(self):
+        """A line under the head and thin ones between the rows. A box from catalog.styled is a table with one cell."""
+        solid = QTextFrameFormat.BorderStyle.BorderStyle_Solid
+        frames = self.document().rootFrame().childFrames()
+        for table in frames:
+            frames.extend(table.childFrames())
+            if not isinstance(table, QTextTable):
+                continue
+            rows, columns, look = table.rows(), table.columns(), table.format()
+            box = rows == columns == 1 and look.border() > 0
+            empty = table.firstPosition() == table.lastPosition()
+            look.setCellSpacing(0)
+            look.setBorder(0)
+            if not box:
+                look.setTopMargin(0.8 * self.size_)
+                look.setBottomMargin(0.8 * self.size_)
+            table.setFormat(look)
+            cells = [cell for row in range(rows) for column in range(columns)
+                     if (cell := table.cellAt(row, column)).row() == row and cell.column() == column]
+            head = look.headerRowCount() or int(rows > 1 and all(
+                cell.format().fontWeight() > 500 for cell in cells if not cell.row()))
+            for cell in cells:
+                space, last = cell.format().toTableCellFormat(), cell.row() + cell.rowSpan()
+                space.setBorder(int(box and not empty))
+                space.setBorderBrush(QColor(self.look["border"]))
+                space.setBorderStyle(solid)
+                space.setPadding(0 if empty else (catalog.BOX if box else 0.6) * self.size_)
+                if not box:
+                    space.setTopPadding(0.3 * self.size_)
+                    space.setBottomPadding(0.3 * self.size_)
+                    if last < rows:
+                        space.setBottomBorder(1)
+                        space.setBottomBorderBrush(QColor(self.look["muted" if last == head else "border"]))
+                cell.setFormat(space)
+                self.settle_cell(cell, box)
+            if not box:
+                self.share_columns(table, cells)
+
+    def share_columns(self, table, cells):
+        """Every column gets room for its longest word and the ones with more text more of the rest. Qt breaks words
+        in one column while there is space in the next one."""
+        look, least, most = table.format(), [0] * table.columns(), [0] * table.columns()
+        given = QTextLength.Type.VariableLength
+        if table.columns() < 2 or any(width.type() != given for width in look.columnWidthConstraints()):
+            return
+        for cell in cells:
+            block, end = cell.firstCursorPosition().block(), cell.lastCursorPosition().position()
+            while cell.columnSpan() == 1 and block.isValid() and block.position() <= end:
+                if "\ufffc" in block.text():
+                    return  # pictures or tables, Qt knows their size
+                if words := block.text().split():
+                    letters = QFontMetricsF(block.begin().fragment().charFormat().font())
+                    column = cell.column()
+                    longest = max(map(len, words))
+                    least[column] = max(least[column], *(letters.horizontalAdvance(w) for w in words if len(w) >= longest - 1))
+                    most[column] = max(most[column], letters.horizontalAdvance(block.text()))
+                block = block.next()
+        space, room = 1.3 * self.size_, self.column()  # the padding and a bit more for rounding
+        least, most = [width + space for width in least], [min(width + space, room) for width in most]
+        if sum(most) <= room:
+            return  # everything fits on one line
+        limit = room
+        while sum(min(low, limit) for low in least) > room and limit > 1:  # one long word must not break all the others
+            limit -= 4
+        least = [min(low, limit) for low in least]
+        rest = max(0, room - sum(least)) / max(1, sum(most) - sum(least))
+        widths = [low + rest * (high - low) for low, high in zip(least, most)]
+        percent = QTextLength.Type.PercentageLength
+        look.setWidth(QTextLength(percent, 100))
+        look.setColumnWidthConstraints([QTextLength(percent, 100 * width / sum(widths)) for width in widths])
+        table.setFormat(look)
+
+    def settle_cell(self, cell, box):
+        """The cell has space of its own, and in a narrow column justified text would have holes."""
+        block, last = cell.firstCursorPosition().block(), cell.lastCursorPosition().block()
+        first, end = block.position(), last.position()
+        while block.isValid() and block.position() <= end:
+            look, plain = QTextBlockFormat(), block.blockFormat()
+            if block.position() == first and plain.topMargin():
+                look.setTopMargin(0)
+            if block.position() == end and plain.bottomMargin():
+                look.setBottomMargin(0)
+            if not box and plain.alignment() & Qt.AlignmentFlag.AlignJustify:
+                look.setAlignment(Qt.AlignmentFlag.AlignLeft)
+            if look.propertyCount():
+                QTextCursor(block).mergeBlockFormat(look)
+            block = block.next()
 
     def align(self):
         """The usual text as the user wants it. What stands in the middle or on the right stays there."""
@@ -952,7 +1047,13 @@ class Page(QTextBrowser):
     def find_captions(self):
         """One or two paragraphs of small print right under a picture. More of them are not a caption but small text.
         The first of two is short: the source of the picture, set at its left edge. The caption is in the middle."""
+        def in_cell(block):
+            table = QTextCursor(block).currentTable()
+            return table and table.rows() * table.columns() > 1
+
         def small(block):
+            if in_cell(block):
+                return False
             parts, found = block.begin(), False
             while not parts.atEnd():
                 part = parts.fragment()
@@ -966,7 +1067,7 @@ class Page(QTextBrowser):
         block = self.document().begin()
         while block.isValid():
             picture, block = block, block.next()
-            if "\ufffc" not in picture.text() or picture.text().replace("\ufffc", "").strip():
+            if "\ufffc" not in picture.text() or picture.text().replace("\ufffc", "").strip() or in_cell(picture):
                 continue
             lines = []
             while block.isValid() and len(lines) < 3 and small(block):
@@ -1732,6 +1833,9 @@ class Reader(QDialog):
         try:
             text, found = self.book.html(chapter, normalize), self.book.rules(chapter)
             text = catalog.styled(text, found, self.page.size_, {"display"} if normalize else catalog.STYLES, self.page.column())
+            if normalize or not found:  # else catalog.styled does it
+                cells = ", ".join(["table", *(f"td h{level}" for level in range(1, 7))])
+                rules += f"{cells} {{ font-size: {catalog.TAG_SIZES['table'] * self.page.size_:.0f}px; }}\n"
             if normalize:
                 text = catalog.epigraphs(text, self.page.size_)
                 text = re.sub(r"(?i)<hr\b[^<>]*>", "<hr>", text)
@@ -1745,6 +1849,7 @@ class Reader(QDialog):
                 rules += self.publisher_rules(chapter)
         except Exception as error:
             text = "<p>" + html.escape(tr("Tuto část knihy nelze zobrazit: {}").format(explain(error))) + "</p>"
+        self.page.look = self.look
         self.page.document().setDefaultStyleSheet(rules)
         self.page.typeset(without_colors(text, fonts=own), normalize, bool(found) and not normalize)
 
