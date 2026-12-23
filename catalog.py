@@ -5,6 +5,7 @@ import csv
 import datetime
 import hashlib
 import html
+import itertools
 import json
 import os
 import pathlib
@@ -386,22 +387,26 @@ def css_rules(css):
 # How the styles of a book get to Qt, which knows only a part of CSS: styled() finds out which rules hold for each
 # element and writes the result into it, in units and attributes that Qt understands.
 STYLES = {"text-align", "font-style", "font-weight", "font-variant", "font-size", "text-transform", "letter-spacing",
-          "vertical-align", "list-style-type", "display"}
+          "vertical-align", "list-style-type", "display", "text-indent", "margin-top", "margin-right", "margin-bottom", "margin-left"}
 SIZES = {"xx-small": 0.6, "x-small": 0.75, "small": 0.89, "medium": 1, "large": 1.2, "x-large": 1.5, "xx-large": 2}
-TAG_SIZES = {"h1": 2, "h2": 1.5, "h3": 1.2, "h4": 1, "h5": 0.8, "h6": 0.7, "small": 0.8, "big": 1.2}  # the same as in Qt
+TAG_SIZES = {"h1": 1.8, "h2": 1.5, "h3": 1.25, "h4": 1.1, "h5": 1, "h6": 1, "small": 0.8, "big": 1.2}
 LISTS = {"none", "disc", "circle", "square", "decimal", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman"}
 ALIGNED = {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th", "dt", "dd", "blockquote", "body"}
+SPACED = ALIGNED - {"li", "td", "th", "dt", "dd", "body"}  # their margins come from the book
 EMPTY = {"br", "img", "hr", "col", "input", "wbr", "area", "meta", "link", "source"}
 
 
 def declarations(css):
-    """(property, value, important) of a rule; the shorthand of a list counts as its type."""
+    """(property, value, important) of a rule; the shorthand of a list counts as its type, that of margins as all four."""
     for part in css.split(";"):
         name, _, value = part.partition(":")
         name, (value, _, mark) = name.strip().lower(), value.lower().partition("!")
         if name == "list-style":
             name, value = "list-style-type", next((word for word in value.split() if word in LISTS), "")
-        if value := value.strip():
+        if name == "margin" and (sides := value.split()):
+            for side, at in (("top", 0), ("right", 1), ("bottom", 2), ("left", 3)):  # a missing one is like the opposite
+                yield f"margin-{side}", sides[at if at < len(sides) else at - 2 if at - 2 in range(len(sides)) else 0], mark.strip() == "important"
+        elif value := value.strip():
             yield name, value, mark.strip() == "important"
 
 
@@ -418,6 +423,8 @@ class Element:
     def __init__(self, parent, before, tag, classes=(), name=""):
         self.parent, self.before, self.tag, self.classes, self.name = parent, before, tag, classes, name
         self.scale, self.root, self.align, self.raised, self.hidden, self.css = 1.0, 1.0, None, False, False, ""
+        self.capitals = ""  # style of the small letters where the book wants small capitals
+        self.indent, self.left, self.inset = 0, 0, 0  # of the first line, of the left edge, and what both edges take, in pixels
 
     def fits(self, part):
         tag, classes, name = part
@@ -439,8 +446,12 @@ class Element:
                 return False
         return True
 
-    def dress(self, found, inline, size):
-        """Count the look from the values that won."""
+    def shown(self):
+        """The size of the text, but never unreadable or huge."""
+        return min(max(self.scale, 0.7), 2.5)
+
+    def dress(self, found, inline, size, width):
+        """Count the look from the values that won. size of the text and width of the column are in pixels."""
         parent, css = self.parent, []
         self.root, self.raised = parent.root, parent.raised
         self.hidden = found.get("display") == "none" and self.tag != "body"
@@ -457,15 +468,19 @@ class Element:
             self.raised = True
         self.raised = self.raised or self.tag in ("sup", "sub")  # Qt makes these smaller itself
         if not self.raised and (self.scale != parent.scale or self.tag in TAG_SIZES or "font-size" in inline):
-            css.append(f"font-size: {min(max(self.scale, 0.7), 2.5) * size:.0f}px")
+            css.append(f"font-size: {self.shown() * size:.0f}px")
         # letters
         if (value := found.get("font-style")) in ("normal", "italic", "oblique"):
             css.append(f"font-style: {value}")
         if value := found.get("font-weight"):
             bold = value in ("bold", "bolder") or value.isdigit() and int(value) >= 600
             css.append(f"font-weight: {'bold' if bold else 'normal'}")
-        if (value := found.get("font-variant")) in ("normal", "small-caps"):
-            css.append(f"font-variant: {value}")
+        # Qt draws its small capitals tiny and in a wrong font from the second time on, so they are made of big ones.
+        variant = found.get("font-variant") or ("small-caps" if parent.capitals else "normal")
+        if variant == "small-caps" and not self.raised:
+            self.capitals = f"font-size: {self.shown() * 0.8 * size:.0f}px; text-transform: uppercase"
+        if "font-variant" in inline:
+            css.append("font-variant: normal")
         if (value := found.get("text-transform")) in ("none", "uppercase", "lowercase"):
             css.append(f"text-transform: {value}")
         if value := found.get("letter-spacing"):
@@ -474,6 +489,27 @@ class Element:
                 css.append(f"letter-spacing: {min(max(space, -0.05), 0.5) * size:.1f}px")
         if self.tag in ("ul", "ol") and (value := found.get("list-style-type", "").replace("latin", "alpha")) in LISTS:
             css.append(f"list-style-type: {value}")
+        self.left, self.inset = parent.left, parent.inset
+        for side in ("top", "bottom", "left", "right") if self.tag in SPACED else ():
+            value = found.get(f"margin-{side}", "")
+            space = 0 if value == "auto" else width / size * float(value[:-1]) / 100 if re.fullmatch(r"\d+\.?\d*%", value) else \
+                length(value, self.scale, self.root)
+            if space is None:
+                space = 40 / size if self.tag == "blockquote" and side in ("left", "right") else None  # what Qt gives it
+            if space is not None:
+                space = min(max(space, 0), 4) * size
+                if side in ("left", "right"):  # the text keeps most of the column, however deep it is
+                    space = min(space, max(0.4 * width - self.inset, 0))
+                    self.inset += space
+                    self.left += space if side == "left" else 0
+                css.append(f"margin-{side}: {space:.0f}px")
+        self.indent, value = parent.indent, length(found.get("text-indent", ""), self.scale, self.root)
+        if value is not None:
+            self.indent = min(value, 4) * size
+        if parent.tag == "li":
+            self.indent = 0  # Qt would move the bullet too
+        if self.tag in ALIGNED and (self.indent or value is not None):
+            css.append(f"text-indent: {max(self.indent, -self.left):.0f}px")  # it may hang, but only over the margin
         self.css = "; ".join(css)
         # Qt takes "justify" only from an attribute. Headings would have holes between the words.
         value = {"start": "left", "end": "right"}.get(found.get("text-align"), found.get("text-align"))
@@ -511,9 +547,17 @@ def css_index(rules, wanted):
     return index
 
 
-def styled(text, rules, size, wanted=STYLES):
+def small_capitals(text, style):
+    pieces = re.split(r"(&[#\w]{1,10};)", text)  # entities stay as they are
+    for at in range(0, len(pieces), 2):
+        pieces[at] = "".join(f'<span style="{style}">{run}</span>' if small else run for small, run in (
+            (small, "".join(run)) for small, run in itertools.groupby(pieces[at], str.islower)))
+    return "".join(pieces)
+
+
+def styled(text, rules, size, wanted=STYLES, width=600):
     """The text of a chapter with the wanted styles of the book written into its elements for Qt, without hidden parts.
-    size is the height of the text in pixels. Colours, borders and distances of the book are left out."""
+    size of the text and width of the column are in pixels. Colours and borders of the book are left out."""
     index = css_index(rules, wanted)
     if not index and "style" not in text:
         return text
@@ -525,7 +569,8 @@ def styled(text, rules, size, wanted=STYLES):
     for piece in re.finditer(r"<(/?)([A-Za-z][\w:-]*+)([^<>]*+)>|[^<]++|<", text):
         whole, (end, tag, attributes) = piece[0], piece.groups()
         if not tag:
-            out.append(whole)
+            style = wanted is STYLES and stack[-1][0].capitals
+            out.append(small_capitals(whole, style) if style else whole)
             continue
         tag = tag.lower()
         if end:
@@ -564,7 +609,7 @@ def styled(text, rules, size, wanted=STYLES):
                 for name, value, important in found:
                     if (important, *weight) >= winners.get(name, ((-2,),))[0]:
                         winners[name] = (important, *weight), value
-            element.dress({name: value for name, (_, value) in winners.items()}, {d[0] for d in inline}, size)
+            element.dress({name: value for name, (_, value) in winners.items()}, {d[0] for d in inline}, size, width)
         stack[-1][3] = key[2:5]
         empty = tag in EMPTY or attributes.endswith("/")
         if empty and element.hidden:

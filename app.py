@@ -770,23 +770,22 @@ class Page(QTextBrowser):
             return catalog.read_picture(data) if data else QImage()
         return b""
 
-    def typeset(self, text, normalize):
+    def typeset(self, text, normalize, styled):
         self.captions, self.headings, self.credits = [], [], []
         self.setHtml(text)
-        if not normalize:
-            self.settle_sizes()
+        self.settle_sizes(styled)
         if "<img" in text.lower():
             self.place_pictures()
             self.find_captions()
-        if normalize:
-            self.find_headings()
+        self.find_headings(marked=not normalize)
         if self.alignment:
             self.align()
         self.space_lines()
         self.fit()  # the credits need to know the width
 
-    def settle_sizes(self):
-        """Qt lets the size of a heading win over the one from the book, unless it is taken away."""
+    def settle_sizes(self, styled):
+        """Qt lets its own size of a heading win over the one in pixels, unless it is taken away. In a text styled by
+        the book pixels win everywhere, elsewhere <font> and <small> in a heading keep their size."""
         document, found = self.document(), []
         steps, pixels = QTextFormat.Property.FontSizeAdjustment.value, QTextFormat.Property.FontPixelSize.value
         block = document.begin()
@@ -794,7 +793,8 @@ class Page(QTextBrowser):
             parts = block.begin()
             while not parts.atEnd():
                 look = parts.fragment().charFormat()
-                if look.hasProperty(steps) and look.hasProperty(pixels):
+                if look.hasProperty(steps) and look.hasProperty(pixels) and (
+                        styled or look.intProperty(steps) == 4 - (block.blockFormat().headingLevel() or 9)):
                     look.clearProperty(steps)
                     found.append((parts.fragment().position(), parts.fragment().length(), look))
                 parts += 1
@@ -858,12 +858,25 @@ class Page(QTextBrowser):
             space(heading, font, self.HEADING * QFontInfo(font).pixelSize())
         cursor.endEditBlock()
 
-    def find_headings(self):
-        """Paragraphs with mostly big text; many books do not mark their headings in any other way.
+    def heading_margins(self, level):
+        """Above and below, in pixels: a heading belongs to the text under it."""
+        return (round(1.8 * self.size_), round(0.8 * self.size_)) if level < 3 else (round(1.4 * self.size_), round(0.6 * self.size_))
+
+    def find_headings(self, marked):
+        """Paragraphs with mostly big text; many books do not mark their headings in any other way. Or just the marked ones.
         Justified, they would have holes between the words."""
         document, sizes = self.document(), {}
-        block = document.begin()
+        block, above = document.begin(), True  # above: whether a heading or nothing is over the block
         while block.isValid():
+            level = block.blockFormat().headingLevel()
+            if level and above and block.blockFormat().topMargin() == self.heading_margins(level)[0]:  # not from the book
+                closer = QTextBlockFormat()
+                closer.setTopMargin(0)
+                QTextCursor(block).mergeBlockFormat(closer)
+            above = bool(level)
+            if marked and not level:
+                block = block.next()
+                continue
             parts, letters, big = block.begin(), 0, None  # big: letters and end of the longest piece
             while not parts.atEnd():
                 part = parts.fragment()
@@ -1662,8 +1675,8 @@ class Reader(QDialog):
             if "reader_page" in values:
                 self.recolor(load=False)
             self.show_text()
-            if values.keys() & {"reader_font", "reader_page", "reader_align", "reader_normalize"} or (
-                    "reader_size" in values and not self.settings.get("reader_normalize", True)):  # sizes from the book are in pixels
+            if values.keys() & {"reader_font", "reader_page", "reader_align", "reader_normalize", "reader_size"} or (
+                    "reader_width" in values and not self.settings.get("reader_normalize", True)):  # sizes and margins are in pixels
                 self.load()
         self.keep_line(change)
 
@@ -1698,9 +1711,14 @@ class Reader(QDialog):
         own, chapter = self.settings.get("reader_font") != PUBLISHER, self.page.chapter
         normalize = self.settings.get("reader_normalize", True)
         rules = f"a {{ color: {self.look['accent']}; }}\nimg {{ max-width: 100%; }}\nfigcaption {{ font-size: small; }}\n"
+        found = []
+        for level in range(1, 7):
+            above, below = self.page.heading_margins(level)
+            rules += (f"h{level} {{ font-size: {catalog.TAG_SIZES[f'h{level}'] * self.page.size_:.0f}px; font-weight: bold; "
+                      f"margin-top: {above}px; margin-bottom: {below}px; }}\n")
         try:
             text, found = self.book.html(chapter, normalize), self.book.rules(chapter)
-            text = catalog.styled(text, found, self.page.size_, {"display"} if normalize else catalog.STYLES)
+            text = catalog.styled(text, found, self.page.size_, {"display"} if normalize else catalog.STYLES, self.page.column())
             text = self.picture_sizes(text)
             rules += self.picture_rules(found)
             for name in {n for names in re.findall(r"""(?i)\bclass\s*=\s*["']([^"'<>]*)""", text) for n in names.split()}:
@@ -1711,7 +1729,7 @@ class Reader(QDialog):
         except Exception as error:
             text = "<p>" + html.escape(tr("Tuto část knihy nelze zobrazit: {}").format(explain(error))) + "</p>"
         self.page.document().setDefaultStyleSheet(rules)
-        self.page.typeset(without_colors(text, fonts=own), normalize)
+        self.page.typeset(without_colors(text, fonts=own), normalize, bool(found) and not normalize)
 
     # shortcut: sizes in em follow the text size only when the chapter is loaded again, reload in change_text if it bothers
     def picture_sizes(self, text):

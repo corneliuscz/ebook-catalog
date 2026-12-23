@@ -861,9 +861,16 @@ class Windows(Base):
                 ("@media print { p { font-weight: bold } }", "<p>x</p>", None),
                 ("@media print { b { color: red } } p { font-weight: bold }", "<p>x</p>", "font-weight: bold"),
                 ("p:hover, p { font-weight: bold }", "<p>x</p>", "font-weight: bold"),
+                ("p { margin: 1em 2em 0 }", "<p>x</p>", "margin-top: 20px; margin-bottom: 0px; margin-left: 40px; margin-right: 40px"),
+                ("p { margin: 10% } p { margin-top: auto }", "<p>x</p>", "margin-top: 0px; margin-bottom: 60px; margin-left: 60px"),
+                ("div { margin-left: 90em }", "<div><div><div><div>x</div></div></div></div>", "margin-left: 0px"),
+                ("div { text-indent: 1em } p { font-size: 2em }", "<div><p>x</p></div>", "text-indent: 20px"),
+                ("p { text-indent: -2em }", "<p>x</p>", "text-indent: 0px"),
                 ("", '<p style="font-size: 1.5em">x</p>', "font-size: 30px")):
             tag = catalog.re.search(r"<[^<>]*>(?=x<)", look(css, body))[0]
             self.assertIn(wanted, tag) if wanted else self.assertNotIn("font-", tag, css)
+        capitals = look(".c { font-variant: small-caps } i { font-variant: normal }", '<p class="c">Ab&amp;Č<i>ne</i></p>')
+        self.assertRegex(capitals, r'A<span style="[^"]*uppercase">b</span>&amp;Č<i>ne</i>')
         self.assertIn('<p align="justify">', look("body { text-align: justify }", "<p>x</p>"))
         self.assertIn('<h1 align="left"', look("body { text-align: justify }", "<h1>x</h1>"))
         self.assertIn('<p align="center">', look("body { text-align: justify }", '<div align="center"><p>x</p></div>'))
@@ -1271,10 +1278,13 @@ class Windows(Base):
         self.assertTrue(look("Kdo se ptá")[0].fontItalic())
         self.assertFalse(look("stojaté")[0].fontItalic())
         self.assertEqual(look("verzálky")[0].fontCapitalization(), app.QFont.Capitalization.AllUppercase)
-        self.assertEqual(look("Kapitálky")[0].fontCapitalization(), app.QFont.Capitalization.SmallCaps)
+        self.assertIn("Kapitálky", document.toPlainText())  # to copy and search
+        self.assertEqual(look("K")[0].fontCapitalization(), app.QFont.Capitalization.MixedCase)
+        self.assertEqual(look("apitálky")[0].fontCapitalization(), app.QFont.Capitalization.AllUppercase)
+        self.assertEqual(app.QFontInfo(look("apitálky")[0].font()).pixelSize(), 14)
         self.assertGreater(look("prostrkané")[0].fontLetterSpacing(), 3)
         for normal in (18, 24):  # sizes follow the size of the text
-            for text, size in (("Druhý. Loď", 1), ("větší", 1.4), ("a ještě menší", 0.7), ("Nadpis první", 2), ("Drobné", 0.7)):
+            for text, size in (("Druhý. Loď", 1), ("větší", 1.4), ("a ještě menší", 0.7), ("Nadpis první", 1.8), ("Drobné", 0.7)):
                 self.assertAlmostEqual(app.QFontInfo(look(text)[0].font()).pixelSize(), size * normal, delta=0.6, msg=text)
             reader.change_text(reader_size=24)
         sides = {"Kdo se ptá": flags.AlignHCenter, "Karel Čapek": flags.AlignRight, "Nadpis druhé": flags.AlignHCenter, "715": flags.AlignRight}
@@ -1283,6 +1293,34 @@ class Windows(Base):
             for text, side in {**sides, "Druhý. Loď": usual, "Nadpis třetí": flags.AlignLeft}.items():
                 self.assertTrue(look(text)[1] & side, f"{choice}: {text}")
         self.assertNotIn("NEVIDĚT", document.toPlainText())
+        reader.close()
+
+    def test_paragraphs_and_headings(self):
+        samples.write(self.lib / "a.epub")
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+
+        def shape(text):
+            return reader.page.document().find(text).blockFormat()
+        for size in (18, 26):
+            reader.change_text(reader_size=size, reader_normalize=True)
+            for text in ("Druhý. Loď", "První. Loď"):
+                self.assertEqual((shape(text).textIndent(), shape(text).topMargin()), (0, 12))
+            for text, level in (("Písmo", 3), ("Citace", 3)):
+                above, below = shape(text).topMargin(), shape(text).bottomMargin()
+                self.assertGreater(above, 2 * below - 2)
+                self.assertGreater(below, 0.5 * size)
+            self.assertEqual(shape("Nadpis první").topMargin(), 0)  # right under another heading
+            self.assertAlmostEqual(app.QFontInfo(reader.page.document().find("Nadpis první").charFormat().font()).pixelSize(), 1.8 * size, delta=1)
+            reader.change_text(reader_normalize=False)
+            second = shape("Druhý. Loď")
+            self.assertAlmostEqual(second.textIndent(), 1.2 * size, delta=1)
+            self.assertEqual((second.topMargin(), second.bottomMargin()), (0, 0))
+            self.assertEqual(shape("První. Loď").textIndent(), 0)
+            self.assertAlmostEqual(shape("Byl pozdní").textIndent(), -1.5 * size, delta=1)
+            self.assertAlmostEqual(shape("Byl pozdní").leftMargin(), 3 * size, delta=1)
+            self.assertLessEqual(shape("Daleko").leftMargin(), 4 * size)
+            self.assertEqual(shape("Mimo stránku").leftMargin(), 0)
         reader.close()
 
     def test_system_fonts_wait_until_they_are_wanted(self):
