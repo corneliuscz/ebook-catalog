@@ -14,7 +14,7 @@ import unicodedata
 
 from PySide6.QtCore import (QT_TR_NOOP, QAbstractTableModel, QCollator, QItemSelectionModel, QFile, QFileSystemWatcher,
                             QLibraryInfo, QLocale, QLockFile, QModelIndex,
-                            QEasingCurve, QPoint, QPropertyAnimation, QSignalBlocker, QRect, QRectF, QSize, Qt, QThread, QTimer, QTranslator, QUrl,
+                            QEasingCurve, QEvent, QPoint, QPropertyAnimation, QSignalBlocker, QRect, QRectF, QSize, Qt, QThread, QTimer, QTranslator, QUrl,
                             QVariantAnimation, Signal)
 from PySide6.QtGui import (QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QFontInfo, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath,
                            QPixmap, QPixmapCache, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextLength)
@@ -115,10 +115,11 @@ QPushButton#primary:disabled, QToolButton#primary:disabled { background: %(butto
 QPushButton#menu { padding: 5px 24px 5px 11px; }
 QPushButton::menu-indicator { image: url("%(assets)s/down.svg"); width: 12px; height: 12px;
     subcontrol-origin: padding; subcontrol-position: right center; right: 8px; }
-QPushButton#icon, QPushButton#left, QPushButton#right, QPushButton#danger { padding: 4px 8px; }
+QPushButton#icon, QPushButton#left, QPushButton#right, QPushButton#middle, QPushButton#danger { padding: 4px 8px; }
 QPushButton#icon::menu-indicator, QPushButton#danger::menu-indicator { image: none; width: 0; }
 QPushButton#left { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 QPushButton#right { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none; }
+QPushButton#middle { border-radius: 0; border-left: none; }
 QPushButton#danger:hover, QPushButton#danger:focus { border-color: %(danger)s; }
 QMenu::indicator { width: 8px; height: 8px; border-radius: 4px; margin-left: 8px; }
 QMenu::indicator:checked { background: %(accent)s; }
@@ -722,6 +723,7 @@ class Page(QTextBrowser):
     size_, spacing = 18, SPACING  # height of the text in pixels and of its lines in multiples of it
     publisher = False  # every paragraph can have a font of its own
     captions = headings = ()  # cursors in the captions under pictures and in the big text of headings
+    alignment = None  # of the usual text: "left", "justify", or as the book has it
     credits = ()  # (cursor, width of the picture, its limit) of the short lines at the left edge of a picture
 
     def resizeEvent(self, event):
@@ -771,13 +773,50 @@ class Page(QTextBrowser):
     def typeset(self, text, normalize):
         self.captions, self.headings, self.credits = [], [], []
         self.setHtml(text)
+        if not normalize:
+            self.settle_sizes()
         if "<img" in text.lower():
             self.place_pictures()
             self.find_captions()
         if normalize:
             self.find_headings()
+        if self.alignment:
+            self.align()
         self.space_lines()
         self.fit()  # the credits need to know the width
+
+    def settle_sizes(self):
+        """Qt lets the size of a heading win over the one from the book, unless it is taken away."""
+        document, found = self.document(), []
+        steps, pixels = QTextFormat.Property.FontSizeAdjustment.value, QTextFormat.Property.FontPixelSize.value
+        block = document.begin()
+        while block.isValid():
+            parts = block.begin()
+            while not parts.atEnd():
+                look = parts.fragment().charFormat()
+                if look.hasProperty(steps) and look.hasProperty(pixels):
+                    look.clearProperty(steps)
+                    found.append((parts.fragment().position(), parts.fragment().length(), look))
+                parts += 1
+            block = block.next()
+        for first, count, look in found:
+            cursor = QTextCursor(document)
+            cursor.setPosition(first)
+            cursor.setPosition(first + count, QTextCursor.MoveMode.KeepAnchor)
+            cursor.setCharFormat(look)
+
+    def align(self):
+        """The usual text as the user wants it. What stands in the middle or on the right stays there."""
+        side = Qt.AlignmentFlag.AlignJustify if self.alignment == "justify" else Qt.AlignmentFlag.AlignLeft
+        look, others = QTextBlockFormat(), {cursor.blockNumber() for cursor in (*self.captions, *self.headings)}
+        look.setAlignment(side)
+        block = self.document().begin()
+        while block.isValid():
+            shape, cursor = block.blockFormat(), QTextCursor(block)
+            if not (shape.alignment() & (side | Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignHCenter) or shape.headingLevel()
+                    or shape.nonBreakableLines() or block.blockNumber() in others or cursor.currentTable()):
+                cursor.mergeBlockFormat(look)
+            block = block.next()
 
     def space_lines(self):
         # A distance and not a proportion, which would also stretch the space around pictures.
@@ -1477,17 +1516,30 @@ class Reader(QDialog):
         column.addWidget(self.fonts)
 
         column.addSpacing(8)
+        column.addWidget(label(tr("Zarovnání"), muted=True))
+        self.sides, row = {}, QHBoxLayout()
+        row.setSpacing(0)
+        for side, name, hint, style in ((None, tr("Podle knihy"), tr("Zarovnání, jaké má kniha"), "left"),
+                                        ("left", tr("Vlevo"), tr("Na levý prapor"), "middle"),
+                                        ("justify", tr("Do bloku"), tr("Oba okraje rovné"), "right")):
+            button = self.sides[side] = QPushButton(name, objectName=style, checkable=True, toolTip=hint)
+            button.clicked.connect(lambda _=False, side=side: self.change_text(reader_align=side))
+            row.addWidget(button, 1)
+        column.addLayout(row)
+
+        column.addSpacing(8)
         self.normalize = QCheckBox(tr("Normalizovat"))
         self.normalize.clicked.connect(lambda on: self.change_text(reader_normalize=on))
         column.addWidget(self.normalize)
-        note = label(tr("Opraví nadpisy a velikost textu v knihách se špatným formátováním."), muted=True)
+        note = label(tr("Stejný vzhled pro všechny knihy. Bez něj se čtečka řídí styly knihy."), muted=True)
         self.normalize.setAccessibleDescription(note.text())
         column.addWidget(note)
 
         column.addSpacing(12)
         reset, close = QPushButton(tr("Výchozí nastavení"), objectName="link"), QPushButton(tr("Hotovo"), objectName="primary")
         reset.clicked.connect(lambda: self.change_text(reader_page=None, reader_size=self.SIZE, reader_spacing=Page.SPACING,
-                                                       reader_width=Page.LINE, reader_font=None, reader_normalize=True))
+                                                       reader_width=Page.LINE, reader_font=None, reader_align=None,
+                                                       reader_normalize=True))
         close.clicked.connect(lambda: self.show_panel.setChecked(False))
         row = QHBoxLayout()
         row.addWidget(reset)
@@ -1519,8 +1571,20 @@ class Reader(QDialog):
         painter.end()
         return QIcon(picture)
 
+    def eventFilter(self, thing, event):
+        """Only while the settings are open: a click anywhere else in the window closes them. They hold at once."""
+        if (event.type() == QEvent.Type.MouseButtonPress and thing.isWidgetType() and thing.window() is self
+                and self.show_panel.isChecked() and not any(  # the button closes them itself
+                    part.rect().contains(part.mapFromGlobal(event.globalPosition().toPoint())) for part in (self.panel, self.show_panel))):
+            self.show_panel.setChecked(False)
+        return super().eventFilter(thing, event)
+
     def open_panel(self, on):
         self.panel.setVisible(on)
+        if on:
+            QApplication.instance().installEventFilter(self)
+        else:
+            QApplication.instance().removeEventFilter(self)
         if on:
             self.show_contents.setChecked(False)  # they would lie over each other
             self.place_panel()
@@ -1565,7 +1629,8 @@ class Reader(QDialog):
             if "reader_page" in values:
                 self.recolor(load=False)
             self.show_text()
-            if values.keys() & {"reader_font", "reader_page", "reader_normalize"}:
+            if values.keys() & {"reader_font", "reader_page", "reader_align", "reader_normalize"} or (
+                    "reader_size" in values and not self.settings.get("reader_normalize", True)):  # sizes from the book are in pixels
                 self.load()
         self.keep_line(change)
 
@@ -1579,6 +1644,9 @@ class Reader(QDialog):
         spacing = self.settings.get("reader_spacing", Page.SPACING)
         self.page.spacing = spacing if spacing in Page.SPACINGS else Page.SPACING
         self.page.publisher = font == PUBLISHER
+        self.page.alignment = self.settings.get("reader_align")
+        for side, button in self.sides.items():
+            button.setChecked(side == self.page.alignment)
         self.page.space_lines()
         for value, (slider, values, shown) in zip((size, self.page.spacing, self.page.letters), self.sliders.values()):
             text = f"{value:g}".replace(".", QLocale().decimalPoint())
@@ -1599,8 +1667,10 @@ class Reader(QDialog):
         normalize = self.settings.get("reader_normalize", True)
         rules = f"a {{ color: {self.look['accent']}; }}\nimg {{ max-width: 100%; }}\nfigcaption {{ font-size: small; }}\n"
         try:
-            text = self.picture_sizes(self.book.html(chapter, normalize))
-            rules += self.picture_rules(chapter)
+            text, found = self.book.html(chapter, normalize), self.book.rules(chapter)
+            text = catalog.styled(text, found, self.page.size_, {"display"} if normalize else catalog.STYLES)
+            text = self.picture_sizes(text)
+            rules += self.picture_rules(found)
             for name in {n for names in re.findall(r"""(?i)\bclass\s*=\s*["']([^"'<>]*)""", text) for n in names.split()}:
                 if catalog.CAPTION.search(name) and re.fullmatch(r"[\w-]+", name):
                     rules += f".{name} {{ font-size: small; }}\n"
@@ -1620,10 +1690,10 @@ class Reader(QDialog):
             return f"{tag[0][:style.end() - 1]}; max-width: {found[1]}{tag[0][style.end() - 1:]}" if found else tag[0]
         return re.sub(r"(?i)<img\b[^<>]*>", limit, text)
 
-    def picture_rules(self, chapter):
+    def picture_rules(self, rules):
         """The widths that the book gives to pictures, or to the boxes around them, as a style sheet for Qt."""
         lines = []
-        for selectors, declarations in self.book.size_rules(chapter):
+        for selectors, declarations in rules:
             if re.search(r"(?i)font-weight\s*:\s*(?:bold|[6-9]00)", declarations):  # of captions
                 lines += [(0, f"{selector} {{ font-weight: bold; }}") for selector in map(known_selector, selectors.split(","))
                           if selector and catalog.CAPTION.search(selector)]

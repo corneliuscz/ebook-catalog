@@ -196,6 +196,10 @@
         <translation>Line spacing</translation>
     </message>
     <message>
+        <source>Stejný vzhled pro všechny knihy. Bez něj se čtečka řídí styly knihy.</source>
+        <translation>The same look for all books. Without it the reader follows the styles of the book.</translation>
+    </message>
+    <message>
         <source>Tuto část knihy nelze zobrazit: {}</source>
         <translation>This section of the book cannot be shown: {}</translation>
     </message>
@@ -288,12 +292,36 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>Sans serif</translation>
     </message>
     <message>
-        <source>Normalizovat</source>
-        <translation>Normalize</translation>
+        <source>Zarovnání</source>
+        <translation>Alignment</translation>
     </message>
     <message>
-        <source>Opraví nadpisy a velikost textu v knihách se špatným formátováním.</source>
-        <translation>Fixes headings and text size in badly formatted books.</translation>
+        <source>Podle knihy</source>
+        <translation>From the book</translation>
+    </message>
+    <message>
+        <source>Zarovnání, jaké má kniha</source>
+        <translation>The alignment the book has</translation>
+    </message>
+    <message>
+        <source>Vlevo</source>
+        <translation>Left</translation>
+    </message>
+    <message>
+        <source>Na levý prapor</source>
+        <translation>Aligned to the left</translation>
+    </message>
+    <message>
+        <source>Do bloku</source>
+        <translation>Justified</translation>
+    </message>
+    <message>
+        <source>Oba okraje rovné</source>
+        <translation>Both edges straight</translation>
+    </message>
+    <message>
+        <source>Normalizovat</source>
+        <translation>Normalize</translation>
     </message>
     <message>
         <source>Výchozí nastavení</source>

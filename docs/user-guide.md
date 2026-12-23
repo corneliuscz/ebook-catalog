@@ -76,7 +76,9 @@ Open a book with **Read** in its details, with the right-click menu, or with `Ct
 
 The **Aa** button opens the reading settings: page color, text size, line spacing, text width and font. They apply to all books. Until you pick a page color, the reader follows the colors of the app. **Publisher’s font** uses the fonts that come with the book.
 
-**Normalize** repairs badly formatted books and is on by default. It aligns headings to the left when the book justifies them, tightens their lines, gives MOBI text that is too small or too large its normal size, and hides the sentence “This page intentionally left blank”. Turn it off to see the book the way it was made. The file is never changed.
+**Alignment** sets the usual text: as the book has it, to the left, or justified. Centered text and text on the right stay where the book puts them.
+
+**Normalize** gives all books the same look, repairs badly formatted ones, and is on by default. It aligns headings to the left when the book justifies them, tightens their lines, gives MOBI text that is too small or too large its normal size, and hides the sentence “This page intentionally left blank”. Turn it off to see the book the way it was made: with its alignment, text sizes, italics, small capitals and numbering. The file is never changed.
 
 ### Shortcuts
 

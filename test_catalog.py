@@ -842,6 +842,45 @@ class Windows(Base):
         self.assertTrue(reader.page.document().begin().blockFormat().alignment() & flags.AlignJustify)
         reader.close()
 
+    def test_styles_of_a_book(self):
+        def look(css, body, **more):
+            return catalog.styled(f'<div class="x-body">{body}</div>', catalog.css_rules(css), 20, **more)
+        for css, body, wanted in (
+                ("p { font-style: italic } .a { font-style: normal }", '<p class="a">x</p>', "font-style: normal"),
+                (".a { font-style: normal } p { font-style: italic }", '<p class="a">x</p>', "font-style: normal"),  # weight, not order
+                ("p { font-style: italic !important } #i { font-style: normal }", '<p id="i">x</p>', "font-style: italic"),
+                ("div > p { font-style: italic }", "<div><p>x</p></div>", "font-style: italic"),
+                ("section > p { font-style: italic }", "<section><div><p>x</p></div></section>", None),
+                (".a .b > i { font-weight: bold }", '<div class="a"><p class="b"><b><i>x</i></b></p></div>', None),
+                (".a .b > i { font-weight: bold }", '<div class="a"><div class="b"><p class="b"><i>x</i></p></div></div>', "font-weight: bold"),
+                ("h2 + p { font-weight: 700 }", "<h2>n</h2><p>x</p>", "font-weight: bold"),
+                ("h2 + p { font-weight: 700 }", "<h2>n</h2><p>a</p><p>x</p>", None),
+                ("div { font-size: .8em } span { font-size: 150% }", "<div><span>x</span></div>", "font-size: 24px"),
+                ("body { font-size: 12px } p { font-size: 18px }", "<p>x</p>", "font-size: 30px"),
+                ("p { font-size: 1% }", "<p>x</p>", "font-size: 14px"),
+                ("@media print { p { font-weight: bold } }", "<p>x</p>", None),
+                ("@media print { b { color: red } } p { font-weight: bold }", "<p>x</p>", "font-weight: bold"),
+                ("p:hover, p { font-weight: bold }", "<p>x</p>", "font-weight: bold"),
+                ("", '<p style="font-size: 1.5em">x</p>', "font-size: 30px")):
+            tag = catalog.re.search(r"<[^<>]*>(?=x<)", look(css, body))[0]
+            self.assertIn(wanted, tag) if wanted else self.assertNotIn("font-", tag, css)
+        self.assertIn('<p align="justify">', look("body { text-align: justify }", "<p>x</p>"))
+        self.assertIn('<h1 align="left"', look("body { text-align: justify }", "<h1>x</h1>"))
+        self.assertIn('<p align="center">', look("body { text-align: justify }", '<div align="center"><p>x</p></div>'))
+        hidden = ".h { display: none }"
+        self.assertEqual(look(hidden, 'a<p class="h">b<i>c</i></p>d<img class="h"/>e'), '<div class="x-body">ade</div>')
+        self.assertIn("text", look(hidden, '<span class="h">text'))  # never closed: better too much than nothing
+        self.assertEqual(look("p { font-weight: bold }", "<p>x</p>", wanted={"display"}), '<div class="x-body"><p>x</p></div>')
+
+    def test_styles_do_not_freeze_on_a_wicked_book(self):
+        many = 200_000
+        rules = catalog.css_rules("div div div > div div { font-weight: bold } " * 300)
+        for text in ("<" + "a" * many, "<a " * many, "<a b" + "c" * many + ">", "<div>" * many, '<p class="' * many, "<p style='" + "a:b;" * 50_000 + "'>",
+                     "<p>x" * 50_000, "<div>" * 150 + "</div><div>" * 50_000):
+            start = time.perf_counter()
+            catalog.styled(text, rules, 18)
+            self.assertLess(time.perf_counter() - start, 4, text[:20])
+
     def test_mobi_text_in_an_odd_size(self):
         text = "slovo " * 50
         for size, small in (("1", "1"), ("-1", "-2"), ("+1", "2")):
@@ -1209,10 +1248,58 @@ class Windows(Base):
         for name, html in samples.PARTS:
             for text in (name, *ET.fromstring(f'<x xmlns:epub="e">{html}</x>').itertext()):
                 found = shown.find(squeeze(text), at)
-                if text != "NEVIDĚT":
+                if text == "NEVIDĚT":
+                    self.assertNotIn(squeeze(text), shown)
+                else:
                     self.assertGreaterEqual(found, 0, f"{name}: {text[:40]}")
                     at = found + len(squeeze(text))
         self.assertEqual(reader.page.horizontalScrollBar().maximum(), 0)
+        reader.close()
+
+    def test_look_from_the_book(self):
+        samples.write(self.lib / "a.epub")
+        self.cat.set("reader_normalize", False)
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        document, flags = reader.page.document(), Qt.AlignmentFlag
+
+        def look(text):
+            cursor = document.find(text, 0, QTextDocument.FindFlag.FindCaseSensitively)
+            self.assertFalse(cursor.isNull(), text)
+            return cursor.charFormat(), cursor.blockFormat().alignment()
+        self.assertTrue(look("Kdo se ptá")[0].fontItalic())
+        self.assertFalse(look("stojaté")[0].fontItalic())
+        self.assertEqual(look("verzálky")[0].fontCapitalization(), app.QFont.Capitalization.AllUppercase)
+        self.assertEqual(look("Kapitálky")[0].fontCapitalization(), app.QFont.Capitalization.SmallCaps)
+        self.assertGreater(look("prostrkané")[0].fontLetterSpacing(), 3)
+        for normal in (18, 24):  # sizes follow the size of the text
+            for text, size in (("Druhý. Loď", 1), ("větší", 1.4), ("a ještě menší", 0.7), ("Nadpis první", 2), ("Drobné", 0.7)):
+                self.assertAlmostEqual(app.QFontInfo(look(text)[0].font()).pixelSize(), size * normal, delta=0.6, msg=text)
+            reader.change_text(reader_size=24)
+        sides = {"Kdo se ptá": flags.AlignHCenter, "Karel Čapek": flags.AlignRight, "Nadpis druhé": flags.AlignHCenter, "715": flags.AlignRight}
+        for choice, usual in ((None, flags.AlignJustify), ("left", flags.AlignLeft), ("justify", flags.AlignJustify)):
+            reader.sides[choice].click()
+            for text, side in {**sides, "Druhý. Loď": usual, "Nadpis třetí": flags.AlignLeft}.items():
+                self.assertTrue(look(text)[1] & side, f"{choice}: {text}")
+        self.assertNotIn("NEVIDĚT", document.toPlainText())
+        reader.close()
+
+    def test_click_elsewhere_closes_the_settings(self):
+        make_epub(self.lib / "a.epub")
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        for elsewhere in (reader.page.viewport(), reader.position, reader.show_contents):
+            reader.show_panel.click()
+            QTest.mouseClick(reader.sides["justify"], Qt.MouseButton.LeftButton)
+            QTest.mouseClick(reader.panel.widget(), Qt.MouseButton.LeftButton, pos=QPoint(3, 3))
+            self.assertTrue(reader.panel.isVisible())
+            QTest.mouseClick(elsewhere, Qt.MouseButton.LeftButton)
+            self.assertFalse(reader.panel.isVisible())
+            self.assertEqual(self.cat.get("reader_align"), "justify")
+        QTest.mouseClick(reader.show_panel, Qt.MouseButton.LeftButton)
+        self.assertTrue(reader.panel.isVisible())
+        QTest.mouseClick(reader.show_panel, Qt.MouseButton.LeftButton)
+        self.assertFalse(reader.panel.isVisible())
         reader.close()
 
     def test_figure_is_not_glued_to_the_text_before_it(self):

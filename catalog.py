@@ -294,18 +294,17 @@ class Epub:
     def style_sheets(self, index):
         """[(archive member, css)] of a chapter."""
         text, base = self.text(index), self.chapters[index]
-        sheets = [(base, re.split("(?i)</style", part)[0]) for part in re.split(r"(?i)<style\b[^<>]*>", text)[1:]]
+        sheets = []
         for tag in re.findall(r"(?i)<link\b[^<>]*>", text):
             href = re.search(r"""(?i)\bhref\s*=\s*["']([^"']+)""", tag)
             name = href and self.locate(base, href[1])
             if name and name.lower().endswith(".css"):
                 sheets.append((name, zip_read(self.zip, name, 2 * MB).decode("utf-8", "replace")))
-        return sheets
+        return sheets + [(base, re.split("(?i)</style", part)[0]) for part in re.split(r"(?i)<style\b[^<>]*>", text)[1:]]
 
-    def size_rules(self, index):
-        """[(selector, declarations)] of a chapter that set some width or belong to captions."""
-        return [rule for _, css in self.style_sheets(index) for rule in css_rules(css)
-                if "width" in rule[1].lower() or CAPTION.search(rule[0])]
+    def rules(self, index):
+        """[(selector, declarations)] of a chapter."""
+        return [rule for _, css in self.style_sheets(index) for rule in css_rules(css)]
 
     def font_rules(self, index):
         """Fonts the publisher chose for a chapter: {name: [archive members]}, [(selector, [names])]."""
@@ -368,14 +367,223 @@ def named_font(data, family):
 
 
 def css_rules(css):
-    """[(selector, declarations)] of a style sheet."""
+    """[(selector, declarations)] of a style sheet, without those only for print, for Kindle or for some screens."""
     first, *rest = css.split("/*")
-    found = []
+    found, skipped = [], False
     for block in (first + "".join(part.partition("*/")[2] for part in rest)).split("}"):
         head, _, body = block.rpartition("{")
+        if not head.strip():
+            skipped = False  # the end of @media
+        elif media := re.search(r"(?i)@media([^{]*)", head):
+            skipped = not re.fullmatch(r"(?i)\s*(?:only\s+)?(?:screen|all)\s*", media[1])
+        if skipped:
+            continue
         if selector := re.split("[{;]", head)[-1].strip():
             found.append((selector, body))
     return found
+
+
+# How the styles of a book get to Qt, which knows only a part of CSS: styled() finds out which rules hold for each
+# element and writes the result into it, in units and attributes that Qt understands.
+STYLES = {"text-align", "font-style", "font-weight", "font-variant", "font-size", "text-transform", "letter-spacing",
+          "vertical-align", "list-style-type", "display"}
+SIZES = {"xx-small": 0.6, "x-small": 0.75, "small": 0.89, "medium": 1, "large": 1.2, "x-large": 1.5, "xx-large": 2}
+TAG_SIZES = {"h1": 2, "h2": 1.5, "h3": 1.2, "h4": 1, "h5": 0.8, "h6": 0.7, "small": 0.8, "big": 1.2}  # the same as in Qt
+LISTS = {"none", "disc", "circle", "square", "decimal", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman"}
+ALIGNED = {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th", "dt", "dd", "blockquote", "body"}
+EMPTY = {"br", "img", "hr", "col", "input", "wbr", "area", "meta", "link", "source"}
+
+
+def declarations(css):
+    """(property, value, important) of a rule; the shorthand of a list counts as its type."""
+    for part in css.split(";"):
+        name, _, value = part.partition(":")
+        name, (value, _, mark) = name.strip().lower(), value.lower().partition("!")
+        if name == "list-style":
+            name, value = "list-style-type", next((word for word in value.split() if word in LISTS), "")
+        if value := value.strip():
+            yield name, value, mark.strip() == "important"
+
+
+def length(value, em, root=1.0):
+    """A CSS length in multiples of the text size. em is the size of the surrounding text, root one of 16 pixels."""
+    if match := re.fullmatch(r"([+-]?(?:\d+\.?\d*|\.\d+))(%|em|rem|ex|px|pt)?", value):
+        number, unit = float(match[1]), match[2]
+        return number * {"%": em / 100, "em": em, "ex": em / 2, "rem": 1, "px": root / 16, "pt": root / 12}.get(unit, 0)
+    return None
+
+
+class Element:
+    """An element with everything that decides about its look. Elements that would come out the same share one."""
+    def __init__(self, parent, before, tag, classes=(), name=""):
+        self.parent, self.before, self.tag, self.classes, self.name = parent, before, tag, classes, name
+        self.scale, self.root, self.align, self.raised, self.hidden, self.css = 1.0, 1.0, None, False, False, ""
+
+    def fits(self, part):
+        tag, classes, name = part
+        return tag in ("", "*", self.tag) and (not name or name == self.name) and all(c in self.classes for c in classes)
+
+    def matches(self, parts):
+        """Whether a selector holds: parts are its elements and the signs between them. The last one is known to fit."""
+        places = [self]  # the deepest first
+        for sign, part in zip(parts[-2::-2], parts[-3::-2]):
+            if sign == " ":  # all lie on one line to the root, so the deepest one has the parents of the others too
+                places, at = [], places[0].parent
+                while at:
+                    places.append(at)
+                    at = at.parent
+            else:
+                places = [place.parent if sign == ">" else place.before for place in places]
+            places = [place for place in places if place and place.fits(part)]
+            if not places:
+                return False
+        return True
+
+    def dress(self, found, inline, size):
+        """Count the look from the values that won."""
+        parent, css = self.parent, []
+        self.root, self.raised = parent.root, parent.raised
+        self.hidden = found.get("display") == "none" and self.tag != "body"
+        # sizes
+        self.scale, value = parent.scale * TAG_SIZES.get(self.tag, 1), found.get("font-size", "")
+        if value in ("smaller", "larger"):
+            self.scale = parent.scale * (1.2 if value == "larger" else 0.83)
+        elif (counted := SIZES[value] * self.root if value in SIZES else length(value, parent.scale, self.root)):
+            self.scale = max(counted, 0.01)
+        if self.tag == "body":  # its size is the one that the reader sets
+            self.root, self.scale = 1 / self.scale if value.endswith(("px", "pt")) else 1.0, 1.0
+        if found.get("vertical-align") in ("super", "sub") and self.tag not in ("img", "td", "th", "tr"):
+            css.append(f"vertical-align: {found['vertical-align']}")
+            self.raised = True
+        self.raised = self.raised or self.tag in ("sup", "sub")  # Qt makes these smaller itself
+        if not self.raised and (self.scale != parent.scale or self.tag in TAG_SIZES or "font-size" in inline):
+            css.append(f"font-size: {min(max(self.scale, 0.7), 2.5) * size:.0f}px")
+        # letters
+        if (value := found.get("font-style")) in ("normal", "italic", "oblique"):
+            css.append(f"font-style: {value}")
+        if value := found.get("font-weight"):
+            bold = value in ("bold", "bolder") or value.isdigit() and int(value) >= 600
+            css.append(f"font-weight: {'bold' if bold else 'normal'}")
+        if (value := found.get("font-variant")) in ("normal", "small-caps"):
+            css.append(f"font-variant: {value}")
+        if (value := found.get("text-transform")) in ("none", "uppercase", "lowercase"):
+            css.append(f"text-transform: {value}")
+        if value := found.get("letter-spacing"):
+            space = 0 if value == "normal" else length(value, self.scale, self.root)
+            if space is not None:
+                css.append(f"letter-spacing: {min(max(space, -0.05), 0.5) * size:.1f}px")
+        if self.tag in ("ul", "ol") and (value := found.get("list-style-type", "").replace("latin", "alpha")) in LISTS:
+            css.append(f"list-style-type: {value}")
+        self.css = "; ".join(css)
+        # Qt takes "justify" only from an attribute. Headings would have holes between the words.
+        value = {"start": "left", "end": "right"}.get(found.get("text-align"), found.get("text-align"))
+        inherited = "left" if self.tag == "th" and parent.align is None else parent.align
+        self.align = value if value in ("left", "right", "center", "justify") else "center" if self.tag in ("center", "th") else inherited
+
+
+def css_index(rules, wanted):
+    """{last tag, .class or #id of a selector: [(its parts, weight, declarations)]}. Selectors that need more are left out."""
+    index = collections.defaultdict(list)
+    for order, (group, body) in enumerate(rules[:10000]):
+        kept = [d for d in declarations(body) if d[0] in wanted]
+        for selector in group.split(",") if kept else ():
+            selector = re.sub(r"(?i)^\s*html\b\s*>?\s*(?=\S)", "", selector)
+            words = re.sub(r"\s*([>+])\s*", r" \1 ", selector).split()
+            parts = []
+            for word in words:
+                if word in (">", "+"):
+                    parts.append(word)
+                    continue
+                match = re.fullmatch(r"(\*|[\w-]*)((?:[.#][\w-]+)*)", word)
+                if not match:
+                    break
+                if len(parts) % 2:
+                    parts.append(" ")
+                names = re.findall(r"[.#][\w-]+", match[2])
+                parts.append(("body" if match[1].lower() == "html" else match[1].lower(), [n[1:] for n in names if n[0] == "."],
+                              next((n[1:] for n in names if n[0] == "#"), "")))
+            else:
+                if len(parts) % 2 and all((type(part) is tuple) == (at % 2 == 0) for at, part in enumerate(parts)):
+                    weight = (sum(bool(p[2]) for p in parts[::2]), sum(len(p[1]) for p in parts[::2]),
+                              sum(p[0] not in ("", "*") for p in parts[::2]), order)
+                    tag, classes, name = parts[-1]
+                    index["#" + name if name else "." + classes[0] if classes else tag or "*"].append((parts, weight, kept))
+    return index
+
+
+def styled(text, rules, size, wanted=STYLES):
+    """The text of a chapter with the wanted styles of the book written into its elements for Qt, without hidden parts.
+    size is the height of the text in pixels. Colours, borders and distances of the book are left out."""
+    index = css_index(rules, wanted)
+    if not index and "style" not in text:
+        return text
+    parts = [part for found in index.values() for rule in found for part in rule[0][::2]]
+    classes, names = {c for part in parts for c in part[1]}, {part[2] for part in parts}
+    siblings = any("+" in rule[0] for found in index.values() for rule in found)
+    known, out, work = {}, [], 0
+    stack = [[Element(None, None, ""), "", 0, None]]  # element, tag, where it starts in out, the child before
+    for piece in re.finditer(r"<(/?)([A-Za-z][\w:-]*+)([^<>]*+)>|[^<]++|<", text):
+        whole, (end, tag, attributes) = piece[0], piece.groups()
+        if not tag:
+            out.append(whole)
+            continue
+        tag = tag.lower()
+        if end:
+            out.append(whole)
+            at = next((i for i in range(len(stack) - 1, 0, -1) if stack[i][1] == tag), 0)
+            if at:
+                hidden = next((s[2] for s in stack[at:at + 1] if s[0].hidden), None)
+                del stack[at:]
+                if hidden is not None:
+                    del out[hidden:]
+            continue
+        if tag == "p" and stack[-1][1] == "p":  # never closed
+            del stack[-1]
+        if len(stack) > 200:
+            return text  # no real book is so deep
+        given = {}
+        if len(attributes) < 5000:
+            for name, value in re.findall(r"""(?<![\w:-])([\w:-]++)\s*+=\s*+("[^"]*+"|'[^']*+')""", attributes):
+                given.setdefault(name.lower(), value[1:-1])
+        kinds = given.get("class", "").split()
+        kind = "body" if tag == "div" and "x-body" in kinds else tag
+        parent, before = stack[-1][0], stack[-1][3] if siblings else None
+        key = (parent, before, kind, frozenset(classes.intersection(kinds)), given.get("id") if given.get("id") in names else "",
+               given.get("style", ""), given.get("align", "") if tag in ALIGNED else "")
+        element = known.get(key)
+        if not element:
+            element = known[key] = Element(parent, before and Element(parent, None, *before), *key[2:5])
+            winners = {"text-align": ((-1,), key[6].lower())} if key[6] else {}
+            matching = [r for name in ("*", kind, "#" + key[4], *("." + c for c in key[3])) for r in index.get(name, ())]
+            work += len(matching) * len(stack)
+            if work > 300_000:
+                return text  # made to freeze the reader; real books need a tenth
+            matching = [r for r in matching if element.fits(r[0][-1]) and element.matches(r[0])]
+            inline = [d for d in declarations(html.unescape(key[5])) if d[0] in wanted]
+            for _, weight, found in (*matching, (None, (9999,), inline)):
+                for name, value, important in found:
+                    if (important, *weight) >= winners.get(name, ((-2,),))[0]:
+                        winners[name] = (important, *weight), value
+            element.dress({name: value for name, (_, value) in winners.items()}, {d[0] for d in inline}, size)
+        stack[-1][3] = key[2:5]
+        empty = tag in EMPTY or attributes.endswith("/")
+        if empty and element.hidden:
+            continue
+        if not empty:
+            stack.append([element, tag, len(out), None])
+        extra = ""
+        if wanted is STYLES and element.align and tag in ALIGNED:
+            attributes = re.sub(r"""(?i)(?<![\w:-])align\s*+=\s*+("[^"]*+"|'[^']*+'|[^\s"'>]++)""", "", attributes)
+            justified_heading = element.align == "justify" and re.fullmatch("h[1-6]", tag)
+            extra = f' align="{"left" if justified_heading else element.align}"'
+        if wanted is STYLES and element.css:
+            style = re.search(r"""(?i)(?<![\w:-])style\s*+=\s*+(?:"[^"]*+"|'[^']*+')""", attributes)
+            if style:
+                attributes = f"{attributes[:style.end() - 1]}; {element.css}{attributes[style.end() - 1:]}"
+            else:
+                extra += f' style="{element.css}"'
+        out.append(f"<{piece[2]}{extra}{attributes}>" if extra or element.css else whole)
+    return "".join(out)
 
 
 def css_fonts(css):
@@ -563,7 +771,7 @@ class Mobi:
     def html(self, index, normalize=False):
         return without_blank_note(self.normal[index]) if normalize else self.chapters[index]
 
-    def size_rules(self, index):
+    def rules(self, index):
         return []
 
     def font_rules(self, index):
