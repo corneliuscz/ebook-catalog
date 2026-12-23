@@ -1,14 +1,17 @@
 """The window. All data work lives in catalog.py."""
+import bisect
 import ctypes
 import datetime
 import functools
 import html
+import itertools
 import math
 import os
 import pathlib
 import re
 import subprocess
 import sys
+import time
 import traceback
 import unicodedata
 
@@ -24,7 +27,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
                                QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedLayout, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
-                               QTableView, QTextBrowser, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QTableView, QTextBrowser, QTextEdit, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import catalog
 from catalog import tr
@@ -60,6 +63,8 @@ Ctrl nebo Shift + klik\tVybrat více knih
 Ctrl+A\tVybrat všechny knihy
 Pravé tlačítko\tNabídka pro vybrané knihy
 Ve čtečce
+Ctrl+F\tHledat v knize
+F3, Shift+F3\tDalší a předchozí výskyt
 ← a →\tPředchozí a další část
 Ctrl++, Ctrl+−, Ctrl+0\tVelikost písma""")
 
@@ -153,6 +158,7 @@ QHeaderView::down-arrow { image: url("%(assets)s/down.svg"); width: 12px; height
 QHeaderView::section { background: %(button)s; border: none; border-bottom: 1px solid %(border)s; padding: 7px 13px; }
 QListView#grid { border: none; background: %(grid)s; }
 QTextBrowser { background: %(page)s; font-family: Literata, Georgia; font-size: 18px; }
+QTextBrowser#found { background: %(side)s; font-family: 'Segoe UI'; font-size: 13px; }
 QPushButton#link { border: none; background: transparent; color: %(accent)s; padding: 2px 0; }
 QPushButton#link:hover, QPushButton#link:focus { text-decoration: underline; }
 QLabel#heading { font-family: Literata, Georgia; font-size: 24px; font-weight: 600; }
@@ -298,6 +304,17 @@ def show_painted(window):
 def folded(text):
     """Lower case without accents, so that 'capek' finds 'Čapek'."""
     return "".join(c for c in unicodedata.normalize("NFKD", (text or "").casefold()) if not unicodedata.combining(c))
+
+
+def flat(text):
+    """Folded, but letter for letter, so that a place in the result is the same place in the text."""
+    signs = dict(zip("’‘‚“”„«»–—‑", "''\'\"\"\"\"\"---"))
+    return text.translate({ord(c): signs.get(c) or (folded(c) if len(folded(c)) == 1 else c) for c in set(text)})
+
+
+def finder(wanted):
+    """A pattern for flat text. Between words is any space, inside them can be marks where they may be divided."""
+    return re.compile(r"\s+".join("\xad?".join(map(re.escape, word)) for word in flat(wanted).split()))
 
 
 def size_text(size):
@@ -757,6 +774,15 @@ class Page(QTextBrowser):
                 look = QTextBlockFormat()
                 look.setLeftMargin(edge)
                 cursor.mergeBlockFormat(look)
+
+    def scroll_to(self, position, above=0):
+        """Show the line with this position at the top, or so many pixels under it."""
+        bar, cursor = self.verticalScrollBar(), QTextCursor(self.document())
+        cursor.setPosition(position)
+        y = bar.value() + self.cursorRect(cursor).top() - above
+        if y > bar.maximum():  # Qt lays out a long text bit by bit and the bar still ends where it got
+            bar.setMaximum(int(self.document().documentLayout().documentSize().height()) - self.viewport().height())
+        bar.setValue(y)
 
     def wheelEvent(self, event):
         if event.modifiers() != Qt.KeyboardModifier.ControlModifier:
@@ -1317,6 +1343,7 @@ class FontList(QComboBox):
 class Reader(QDialog):
     SIZE, SMALLEST, LARGEST = 18, 12, 40  # text height in pixels
     WIDTHS = range(48, 101, 4)  # letters in a line
+    MOST = 500  # found places in the list
     look = colors  # the colours of this window
 
     def __init__(self, parent, title, book, settings, file_id=None, place=None, entry=None):
@@ -1355,6 +1382,12 @@ class Reader(QDialog):
         self.show_contents = icon_button("list", tr("Obsah"), "flat", checkable=True)
         self.show_contents.toggled.connect(self.open_contents)
         self.show_contents.setVisible(len(self.entries) > 1)
+        self.build_finder()
+        self.show_finder = icon_button("search", tr("Hledat v knize"), "flat", checkable=True)
+        self.show_finder.toggled.connect(self.open_finder)
+        QShortcut(QKeySequence("Ctrl+F"), reading, self.start_search)
+        for keys, step in (("F3", 1), ("Shift+F3", -1)):
+            QShortcut(QKeySequence(keys), reading, lambda step=step: self.next_hit(step))
         self.show_panel = QPushButton("Aa", objectName="flat", checkable=True, autoDefault=False,
                                       accessibleName=tr("Nastavení čtení"), toolTip=tr("Nastavení čtení"))
         self.show_panel.setStyleSheet("font-size: 15px; font-weight: 600; min-height: 20px;")
@@ -1365,6 +1398,7 @@ class Reader(QDialog):
         left = QHBoxLayout()
         left.addWidget(self.show_contents)
         left.addWidget(self.show_panel)
+        left.addWidget(self.show_finder)
         left.addStretch()
         self.top = top = QGridLayout()
         top.setContentsMargins(8, 8, 8, 8)
@@ -1372,7 +1406,7 @@ class Reader(QDialog):
         top.addWidget(name, 0, 1)
         top.setColumnStretch(1, 1)
         for column in (0, 2):  # as much on the right as on the left, so that the title is in the middle
-            top.setColumnMinimumWidth(column, 96)
+            top.setColumnMinimumWidth(column, 132)
         self.position = label(muted=True)
         self.position.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.done_reading = QPushButton(tr("Dočteno"), objectName="primary", autoDefault=False)
@@ -1385,10 +1419,10 @@ class Reader(QDialog):
         bottom.addWidget(self.done_reading, 0, 2)
         bottom.setColumnStretch(0, 1)
         self.split = split = QSplitter()
-        split.addWidget(self.side)
-        split.addWidget(self.page)
-        split.setStretchFactor(1, 1)
-        split.setSizes([280, 580])
+        for part in (self.side, self.search, self.page):
+            split.addWidget(part)
+        split.setStretchFactor(2, 1)
+        split.setSizes([280, 280, 580])
         layout = QVBoxLayout(reading)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -1413,9 +1447,7 @@ class Reader(QDialog):
 
     def continue_reading(self):
         if self.place:
-            cursor = QTextCursor(self.page.document())
-            cursor.setPosition(min(self.place[1], self.page.document().characterCount() - 1))
-            self.page.verticalScrollBar().setValue(self.page.verticalScrollBar().value() + self.page.cursorRect(cursor).top())
+            self.page.scroll_to(min(self.place[1], self.page.document().characterCount() - 1))
             self.place = None
 
     def finish(self):
@@ -1428,6 +1460,8 @@ class Reader(QDialog):
             self.show_panel.setChecked(False)  # Escape leaves the panel first, then the book
         elif event.key() == Qt.Key.Key_Escape and self.side.isAncestorOf(self.focusWidget()):
             self.show_contents.setChecked(False)
+        elif event.key() == Qt.Key.Key_Escape and self.show_finder.isChecked():
+            self.show_finder.setChecked(False)
         else:
             super().keyPressEvent(event)
 
@@ -1516,6 +1550,7 @@ class Reader(QDialog):
 
     def leave(self):
         self.saver.stop()
+        self.seeker.stop()
         try:
             self.remember()
         finally:
@@ -1582,6 +1617,7 @@ class Reader(QDialog):
         self.keep_line(show)
         if on:
             self.show_panel.setChecked(False)
+            self.show_finder.setChecked(False)
             self.contents.setFocus()
             self.contents.scrollToItem(self.contents.currentItem())
         else:
@@ -1604,6 +1640,173 @@ class Reader(QDialog):
 
     def open_entry(self, item):
         self.go(*self.entries[item.data(0, Qt.ItemDataRole.UserRole)][1:3])
+
+    def build_finder(self):
+        """A field and what was found in the text of the book, under the names of the chapters."""
+        self.search, self.texts = QFrame(objectName="contents"), {}  # the plain text of the parts, kept for the next search
+        self.hits, self.hit, self.pattern = [], None, None
+        heading, self.close_finder = label(tr("Hledat v knize")), icon_button("close", tr("Zavřít hledání"), "flat")
+        heading.setObjectName("group")
+        self.close_finder.clicked.connect(lambda: self.show_finder.setChecked(False))
+        self.sought = QLineEdit(placeholderText=tr("Slovo nebo část věty…"), accessibleName=tr("Hledat v knize"), clearButtonEnabled=True)
+        self.sought.returnPressed.connect(
+            lambda: self.next_hit(-1 if QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier else 1))
+        self.count = label(muted=True)
+        self.found = QTextBrowser(objectName="found", openLinks=False, accessibleName=tr("Nalezená místa"))
+        self.found.setFrameShape(QTextBrowser.Shape.NoFrame)
+        self.found.document().setDocumentMargin(0)
+        self.found.anchorClicked.connect(lambda url: self.show_hit(int(url.toString())))
+        self.delay = QTimer(self, singleShot=True, interval=300)  # the user is still writing
+        self.delay.timeout.connect(self.seek)
+        self.sought.textChanged.connect(lambda: self.delay.start())
+        self.seeker = QTimer(self, interval=0)
+        self.seeker.timeout.connect(self.seek_on)
+        top, row, column = QHBoxLayout(), QHBoxLayout(), QVBoxLayout(self.search)
+        top.addWidget(heading, 1)
+        top.addWidget(self.close_finder)
+        row.addWidget(self.count, 1)
+        for name, text, step in (("up", tr("Předchozí výskyt"), -1), ("down", tr("Další výskyt"), 1)):
+            button = icon_button(name, text, "flat")
+            button.clicked.connect(lambda _=False, step=step: self.next_hit(step))
+            row.addWidget(button)
+        column.setContentsMargins(12, 8, 8, 8)
+        column.setSpacing(10)
+        column.addLayout(top)
+        column.addWidget(self.sought)
+        column.addLayout(row)
+        column.addWidget(self.found, 1)
+        self.search.hide()
+
+    def start_search(self):
+        self.show_finder.setChecked(True)
+        self.sought.setFocus()
+        self.sought.selectAll()
+
+    def open_finder(self, on):
+        def show():
+            self.search.setVisible(on)
+            self.split.refresh()
+        self.keep_line(show)
+        if on:
+            self.show_panel.setChecked(False)
+            self.show_contents.setChecked(False)
+            self.sought.setFocus()
+        else:
+            self.page.setFocus()
+        self.mark_hits()
+
+    def seek(self):
+        """Start a search. It goes on part by part between other events, so that the window never stops."""
+        self.delay.stop()
+        wanted = self.sought.text().strip()
+        self.hits, self.hit, self.pattern, self.seen = [], None, finder(wanted) if len(wanted) > 1 else None, 0
+        self.shown = time.monotonic()
+        self.seeker.start() if self.pattern else self.seeker.stop()
+        self.list_hits()
+        self.mark_hits()
+
+    def seek_on(self):
+        chapter = self.seen
+        if chapter not in self.texts:
+            try:
+                text = catalog.plain_text(catalog.BLOCK.sub("\n", self.book.html(chapter, True))) or ""  # words of two blocks stay apart
+            except Exception:  # a damaged part must not hide what is in the others
+                text = ""
+            self.texts[chapter] = text, flat(text)
+        text, simple = self.texts[chapter]
+        for number, match in enumerate(self.pattern.finditer(simple)):
+            if len(self.hits) == self.MOST:
+                break
+            first, last = match.span()
+            self.hits.append((chapter, number, text[max(0, first - 60):first], text[first:last], text[last:last + 90]))
+        self.seen += 1
+        if self.seen == len(self.book.chapters) or len(self.hits) == self.MOST:
+            self.seeker.stop()
+        if not self.seeker.isActive() or time.monotonic() - self.shown > 0.3:
+            self.list_hits()
+            self.shown = time.monotonic()
+
+    def list_hits(self):
+        def cut(text, start):
+            """Whole words from the end or the start of the text around a hit."""
+            text = re.sub(r"\s+", " ", text)
+            parts = text.partition(" ") if start else text.rpartition(" ")
+            whole = parts[2] if start else parts[0]
+            return html.escape(whole if len(text) > 50 and whole else text)
+        lines, before = [], None
+        for number, (chapter, _, left, words, right) in enumerate(self.hits):
+            if chapter != before:
+                before = chapter
+                name = next((e[0] for e in self.entries if e[1] == chapter), None) or next(
+                    (e[0] for e in reversed(self.entries) if e[1] < chapter), tr("Část {}").format(chapter + 1))
+                lines.append(f'<p style="margin: 10px 0 4px 0; color: {self.look["muted"]}"><b>{html.escape(name)}</b></p>')
+            paper = f'; background-color: {self.look["selected"]}' if number == self.hit else ""
+            lines.append(f'<p style="margin: 0 0 8px 0{paper}"><a name="h{number}"></a><a href="{number}" style="color: {self.look["text"]}; '
+                         f'text-decoration: none">{cut(left, True)}<b>{html.escape(words)}</b>{cut(right, False)}</a></p>')
+        bar, count = self.found.verticalScrollBar(), len(self.hits)
+        place = bar.value()
+        self.found.setHtml("".join(lines))
+        bar.setValue(place)
+        self.count.setText(
+            "" if not self.pattern else tr("Hledám…") if self.seeker.isActive() and not count
+            else tr("{} z {}").format(self.hit + 1, count) if self.hit is not None
+            else tr("Prvních {} výskytů").format(count) if count == self.MOST
+            else tr("Výskytů: {}").format(count) if count else tr("Nic nenalezeno"))
+
+    def next_hit(self, step):
+        if self.delay.isActive():
+            self.seek()
+        elif not self.show_finder.isChecked():
+            self.start_search()
+        while self.seeker.isActive() and not self.hits:
+            self.seek_on()
+        if self.hits:
+            here = self.hit
+            if here is None:  # the first one from the place where the user reads
+                here = next((i for i, hit in enumerate(self.hits) if hit[0] >= self.page.chapter), 0) - (step > 0)
+            self.show_hit((here + step) % len(self.hits))
+            self.found.scrollToAnchor(f"h{self.hit}")
+
+    def show_hit(self, number):
+        focus = self.focusWidget()
+        self.hit = number
+        chapter = self.hits[number][0]
+        if chapter != self.page.chapter:
+            self.go(chapter)
+        self.list_hits()
+        if (position := self.mark_hits()) is not None:
+            self.page.scroll_to(position, self.page.height() // 3)
+        if focus:
+            focus.setFocus()
+
+    def mark_hits(self):
+        """Colour what was found in the shown part. Returns the position of the current hit."""
+        marks, current = [], None
+        if self.pattern and self.show_finder.isChecked():
+            text = self.page.document().toRawText()
+            simple, wide = flat(text), [i for i, c in enumerate(text) if ord(c) > 0xFFFF]  # these take two places in Qt
+            places = [match.span() for match in itertools.islice(self.pattern.finditer(simple), 2000)]
+            chosen = None
+            if places and self.hit is not None and self.hits[self.hit][0] == self.page.chapter:
+                _, number, left, _, right = self.hits[self.hit]
+                squeeze = lambda part: re.sub(r"[\s\ufffc\ufdd0\ufdd1]", "", flat(part))
+                left, right = squeeze(left)[-20:], squeeze(right)[:20]
+                # The page can lack hidden parts or have more; the words around tell which one it is.
+                chosen = min(range(len(places)), key=lambda i: (
+                    squeeze(simple[max(0, places[i][0] - 60):places[i][0]])[-20:] != left, squeeze(simple[places[i][1]:places[i][1] + 60])[:20] != right,
+                    abs(i - number)))
+            for i, (first, last) in enumerate(places):
+                mark = QTextEdit.ExtraSelection()
+                mark.cursor = QTextCursor(self.page.document())
+                mark.cursor.setPosition(first + bisect.bisect_left(wide, first))
+                mark.cursor.setPosition(last + bisect.bisect_left(wide, last), QTextCursor.MoveMode.KeepAnchor)
+                mark.format.setBackground(QColor(self.look["accent" if i == chosen else "selected"]))
+                if i == chosen:
+                    mark.format.setForeground(QColor(self.look["page"]))
+                    current = mark.cursor.selectionStart()
+                marks.append(mark)
+        self.page.setExtraSelections(marks)
+        return current
 
     def zoom(self, steps):
         self.change_text(reader_size=min(max(self.page.size_ + 2 * steps, self.SMALLEST), self.LARGEST))
@@ -1751,6 +1954,7 @@ class Reader(QDialog):
             QApplication.instance().removeEventFilter(self)
         if on:
             self.show_contents.setChecked(False)  # they would lie over each other
+            self.show_finder.setChecked(False)
             self.place_panel()
             self.panel.raise_()
             next(b for b in self.swatches.values() if b.isChecked()).setFocus()
@@ -1769,10 +1973,12 @@ class Reader(QDialog):
         sheet = STYLE % {**self.look, "assets": ASSETS} if own else ""
         if sheet != self.styleSheet():
             self.setStyleSheet(sheet)
-        for button, name in ((self.show_contents, "list"), (self.close_contents, "close"), (self.back, "left"), (self.forward, "right")):
+        for button, name in ((self.show_contents, "list"), (self.close_contents, "close"), (self.show_finder, "search"),
+                             (self.close_finder, "close"), (self.back, "left"), (self.forward, "right")):
             button.setIcon(icon(name, palette=self.look))
         for key, button in self.swatches.items():
             button.setChecked(PAGES[key][1] is own[1] if own else PAGES[key][1]["page"] == colors["page"])
+        self.list_hits()
         if load:
             self.keep_line(self.load)  # links have their colour in the text
 
@@ -1782,9 +1988,7 @@ class Reader(QDialog):
         top = self.page.cursorForPosition(QPoint(0, 0)).position() if bar.value() else 0
         action()
         if top:
-            cursor = QTextCursor(self.page.document())
-            cursor.setPosition(top)
-            bar.setValue(bar.value() + self.page.cursorRect(cursor).top())
+            self.page.scroll_to(top)
 
     def change_text(self, **values):
         def change():
@@ -1859,6 +2063,7 @@ class Reader(QDialog):
         self.page.look = self.look
         self.page.document().setDefaultStyleSheet(rules)
         self.page.typeset(without_colors(text, fonts=own), normalize, bool(found) and not normalize)
+        self.mark_hits()
 
     # shortcut: sizes in em follow the text size only when the chapter is loaded again, reload in change_text if it bothers
     def picture_sizes(self, text):

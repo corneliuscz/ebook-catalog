@@ -1550,6 +1550,51 @@ class Windows(Base):
         self.assertEqual([(catalog.note(Book(), 0, f"#fp{n}") or [None])[-1] for n in (1, 2, 3, 4)],
                          [None, "<p>1 Před</p>", "<p>2. Za</p>", "Seznam"])
 
+    def test_search_in_the_book(self):
+        parts = ['<h1>Úvod</h1><p>Karel Čapek psal</p><p>&#x1F600; o robotech.</p>', "<p>nic</p>",
+                 "<table><tr><td>ro</td><td>bot</td></tr></table>" + "<p>Dlouhý odstavec o něčem jiném.</p>" * 900
+                 + "<p>První ro&shy;bot, druhý <b>Ro</b>bot’s konec.</p>"]
+        make_epub(self.lib / "a.epub")
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        book.chapters *= 3
+        book.html = lambda index, normalize=True: parts[index]
+        book.contents = lambda: [("Začátek", 0, "", 0), ("Stroje", 2, "", 0)]
+        reader = app.Reader(None, "a", book, self.cat)
+        reader.show()
+        reader.activateWindow()
+        qt.processEvents()
+        QTest.keyClick(reader.page, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        self.assertTrue(reader.search.isVisible())
+
+        def current():
+            marks = reader.page.extraSelections()
+            found = [m.cursor for m in marks if m.format.foreground().color().name() == reader.look["page"]]
+            self.assertTrue(0 <= reader.page.cursorRect(found[0]).top() < reader.page.height())
+            return reader.page.chapter, found[0].selectedText()
+        reader.sought.setText("ROBOT")
+        QTest.keyClick(reader.sought, Qt.Key.Key_Return)  # without waiting for the list
+        self.assertEqual(current(), (0, "robot"))
+        while reader.seeker.isActive():
+            reader.seek_on()
+        self.assertEqual(len(reader.hits), 3)  # not the two cells of the table
+        self.assertIn("Stroje", reader.found.toPlainText())
+        for key, shown, count in ((Qt.Key.Key_F3, (2, "ro\xadbot"), "2 z 3"), (Qt.Key.Key_F3, (2, "Robot"), "3 z 3"), (Qt.Key.Key_F3, (0, "robot"), "1 z 3")):
+            QTest.keyClick(reader.page, key)
+            self.assertEqual((current(), reader.count.text()), (shown, count))
+        reader.found.anchorClicked.emit(app.QUrl("2"))
+        self.assertEqual(current(), (2, "Robot"))
+        reader.zoom(1)  # the text is laid out again
+        self.assertEqual(current(), (2, "Robot"))
+        for wanted, count in (("capek  psal", 1), ("robot's", 1), ("neni", 0), (".*", 0), ("o", 0), ("odstavec", 500)):
+            reader.sought.setText(wanted)
+            reader.seek()
+            while reader.seeker.isActive():
+                reader.seek_on()
+            self.assertEqual(len(reader.hits), count, wanted)
+        QTest.keyClick(reader.sought, Qt.Key.Key_Escape)
+        self.assertEqual((reader.search.isVisible(), reader.isVisible(), reader.page.extraSelections()), (False, True, []))
+        reader.close()
+
     def test_pictures_beside_the_text(self):
         css = ("img, .a { width: 100% } .a, .wide, .own { float: right } .a { width: 45% } .wide { width: 80% } .own { width: 30% } "
                ".h { display: none }")

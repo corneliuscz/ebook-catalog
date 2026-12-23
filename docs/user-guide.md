@@ -70,6 +70,7 @@ Open a book with **Read** in its details, with the right-click menu, or with `Ct
 - The arrows beside the text, or the `←` and `→` keys, go to the previous and next section. Within a section, scroll.
 - **Section 5 of 16** at the bottom counts the parts of the book's file. The cover and the title page count too, so the number can differ from the chapter number.
 - The button at the top left opens the contents, where you can search chapter names.
+- The magnifier or `Ctrl+F` searches the text of the whole book. Accents and capitals do not matter. Click a place in the list to go there, or use `F3` and `Shift+F3`. The list holds the first 500 places.
 - Clicking the number of a note shows the note in a bubble. **Go to the note** opens the place where it stands in the book; a click elsewhere or `Esc` closes the bubble.
 - **Finished** appears in the last section. It marks the book as read, offers a rating, and the book starts from the beginning next time.
 
@@ -85,7 +86,8 @@ The **Aa** button opens the reading settings: page color, text size, line spacin
 
 | Keys | Action |
 |---|---|
-| `Ctrl+F` | Search |
+| `Ctrl+F` | Search the library, or the text of an open book |
+| `F3`, `Shift+F3` | Next and previous match in the book |
 | `F5` | Rescan the library |
 | `Enter` | Book details |
 | `Ctrl+Enter` | Read the book |
@@ -93,7 +95,7 @@ The **Aa** button opens the reading settings: page color, text size, line spacin
 | `←`, `→` | Previous and next section |
 | `Ctrl++`, `Ctrl+−`, `Ctrl+0` | Larger, smaller and default text |
 | `Ctrl` + mouse wheel | Text size |
-| `Esc` | Close the note or the reading settings, then the book |
+| `Esc` | Close the note, the search or the reading settings, then the book |
 
 ## Change the look
 

@@ -77,9 +77,11 @@ Boxes and blocks with text flowing around them become tables with one cell, beca
 
 `catalog.note()` decides whether a link leads to a note, and `Reader.show_note()` shows it in a bubble. EPUB 3 marks notes. Elsewhere the note has to begin with the number of the link, or be an item of a list while the number is raised. This keeps out indexes, contents and links back to the text. Only the first paragraph of a note marked by an anchor is shown.
 
+Searching (`Reader.seek_on()`) goes through one section at a time between other events, over the plain text of the book. `flat()` removes accents letter for letter, so a place in the result is the same place in the text. The page can differ from the plain text, for example by hidden parts, so `mark_hits()` finds the current match on the page by the words around it.
+
 ### Traps in Qt text
 
-- Qt lays out a long text bit by bit. Changing a paragraph before it has finished can leave the end of the section invisible, so call `documentSize()` first, as `Page.fit()` does.
+- Qt lays out a long text bit by bit. Changing a paragraph before it has finished can leave the end of the section invisible, so call `documentSize()` first, as `Page.fit()` does. The scroll bar ends too early for the same reason; go to a place with `Page.scroll_to()`.
 - Make changes to the document inside one edit block. Otherwise Qt lays out the whole text after each of them.
 - It takes `justify` only from the `align` attribute, and lengths in CSS only in pixels.
 - It forgets the bottom margin of `div` and `blockquote`; `styled()` hands it to the next element.

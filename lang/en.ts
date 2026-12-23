@@ -84,6 +84,34 @@
         <translation>Categories</translation>
     </message>
     <message>
+        <source>Knihovna
+Ctrl+F	Hledat
+F5	Načíst knihovnu
+Enter	Podrobnosti knihy
+Ctrl+Enter	Číst knihu
+Ctrl nebo Shift + klik	Vybrat více knih
+Ctrl+A	Vybrat všechny knihy
+Pravé tlačítko	Nabídka pro vybrané knihy
+Ve čtečce
+Ctrl+F	Hledat v knize
+F3, Shift+F3	Další a předchozí výskyt
+← a →	Předchozí a další část
+Ctrl++, Ctrl+−, Ctrl+0	Velikost písma</source>
+        <translation>Library
+Ctrl+F	Search
+F5	Rescan library
+Enter	Book details
+Ctrl+Enter	Read book
+Ctrl or Shift + click	Select more books
+Ctrl+A	Select all books
+Right mouse button	Menu for the selected books
+In the reader
+Ctrl+F	Search the book
+F3, Shift+F3	Next and previous match
+← and →	Previous and next section
+Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
+    </message>
+    <message>
         <source>Čeština</source>
         <translation>English</translation>
     </message>
@@ -208,30 +236,6 @@
         <translation>Finished</translation>
     </message>
     <message>
-        <source>Knihovna
-Ctrl+F	Hledat
-F5	Načíst knihovnu
-Enter	Podrobnosti knihy
-Ctrl+Enter	Číst knihu
-Ctrl nebo Shift + klik	Vybrat více knih
-Ctrl+A	Vybrat všechny knihy
-Pravé tlačítko	Nabídka pro vybrané knihy
-Ve čtečce
-← a →	Předchozí a další část
-Ctrl++, Ctrl+−, Ctrl+0	Velikost písma</source>
-        <translation>Library
-Ctrl+F	Search
-F5	Rescan library
-Enter	Book details
-Ctrl+Enter	Read book
-Ctrl or Shift + click	Select more books
-Ctrl+A	Select all books
-Right mouse button	Menu for the selected books
-In the reader
-← and →	Previous and next section
-Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
-    </message>
-    <message>
         <source>Světlá</source>
         <translation>Light</translation>
     </message>
@@ -256,6 +260,10 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>Next section</translation>
     </message>
     <message>
+        <source>Hledat v knize</source>
+        <translation>Search the book</translation>
+    </message>
+    <message>
         <source>Nastavení čtení</source>
         <translation>Reading settings</translation>
     </message>
@@ -270,6 +278,46 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
     <message>
         <source>Hledat v obsahu</source>
         <translation>Search contents</translation>
+    </message>
+    <message>
+        <source>Zavřít hledání</source>
+        <translation>Close search</translation>
+    </message>
+    <message>
+        <source>Slovo nebo část věty…</source>
+        <translation>A word or part of a sentence…</translation>
+    </message>
+    <message>
+        <source>Nalezená místa</source>
+        <translation>Found places</translation>
+    </message>
+    <message>
+        <source>Předchozí výskyt</source>
+        <translation>Previous match</translation>
+    </message>
+    <message>
+        <source>Další výskyt</source>
+        <translation>Next match</translation>
+    </message>
+    <message>
+        <source>Hledám…</source>
+        <translation>Searching…</translation>
+    </message>
+    <message>
+        <source>{} z {}</source>
+        <translation>{} of {}</translation>
+    </message>
+    <message>
+        <source>Prvních {} výskytů</source>
+        <translation>First {} matches</translation>
+    </message>
+    <message>
+        <source>Výskytů: {}</source>
+        <translation>Matches: {}</translation>
+    </message>
+    <message>
+        <source>Nic nenalezeno</source>
+        <translation>Nothing found</translation>
     </message>
     <message>
         <source>Barva stránky</source>
