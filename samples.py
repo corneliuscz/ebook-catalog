@@ -31,6 +31,7 @@ p.first, h2 + p { text-indent: 0; }
 .caps { font-variant: small-caps; } .upper { text-transform: uppercase; } .spaced { letter-spacing: .2em; }
 .larger { font-size: 1.4em; } .smaller { font-size: 80%; } .smaller .smaller { font-size: 80%; }
 .quote { margin: 1em 2em; }
+hr.wide { width: 60%; } hr.blank { visibility: hidden; }
 .verse p { text-indent: -1.5em; margin-left: 3em; text-align: left; }
 ol.roman { list-style-type: upper-roman; } ol.letters { list-style-type: lower-alpha; } ul.plain { list-style-type: none; }
 table.lines { border-collapse: collapse; } table.lines td, table.lines th { border: 1px solid black; padding: 4px; }
@@ -62,14 +63,14 @@ PARTS = [
     ("Verše", '<div class="verse"><p>Byl pozdní večer, první máj,</p><p>večerní máj, byl lásky čas, a tenhle verš je tak dlouhý, '
               'že pokračuje na dalším řádku.</p><p>Hrdliččin zval ku lásce hlas,<br/>kde borový zaváněl háj.</p></div>'),
     ("Seznamy", '<ul><li>odrážka<ul><li>vnořená</li></ul></li><li>druhá</li></ul><ol><li>číslo</li><li>další</li></ol>'
-                '<ol class="roman"><li>římská</li><li>další</li></ol><ol class="letters"><li>písmeno</li></ol>'
+                '<ol class="roman"><li>římská</li><li>další</li></ol><ol class="letters"><li>písmeno</li></ol><ol start="1988"><li>velké číslo</li></ol>'
                 f'<ul class="plain"><li>bez značky</li></ul><ul><li><p>Odstavec v položce. {LONG}</p></li></ul>'),
     ("Seznam pojmů", f"<dl><dt>Pojem</dt><dd>Vysvětlení. {LONG}</dd><dt>Další</dt><dd>Krátké.</dd></dl>"),
     ("Tabulky", "<table><thead><tr><th>Rok</th><th>Letadlo</th><th>Počet</th></tr></thead><tbody><tr><td>1976</td><td>A-10</td>"
                 '<td class="number">715</td></tr><tr><td>1982</td><td>F-16XL</td><td class="number">2</td></tr></tbody></table><p>Mezi.</p>'
                 f'<table class="lines"><tr><th>Linky</th><th>Text</th></tr><tr><td>1</td><td>{LONG}</td></tr></table>'),
     ("Rámeček", f'<div class="box"><p>V rámečku. {LONG}</p><p>Druhý odstavec.</p></div>'),
-    ("Oddělovací čára", "<p>Před čarou.</p><hr/><p>Za čarou.</p>"),
+    ("Oddělovací čára", '<p>Před čarou.</p><hr/><p>Za čarou.</p><hr class="wide"/><p>Neviditelná:</p><hr class="blank"/><p>Konec.</p>'),
     ("Kód", "<p>V textu <code>print(x)</code>.</p><pre>def soucet(a, b):\n    return a + b  # odsazeno mezerami</pre>"),
     ("Obrázky", f'<p>{LONG}</p><figure class="full"><img src="wide.png"/><figcaption>Popisek přes celou šířku</figcaption></figure>'
                 f'<p>{LONG}</p><p><img src="small.png"/></p><p>Malý v textu <img src="icon.png"/> zůstane na řádku.</p>'),

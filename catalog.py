@@ -387,12 +387,16 @@ def css_rules(css):
 # How the styles of a book get to Qt, which knows only a part of CSS: styled() finds out which rules hold for each
 # element and writes the result into it, in units and attributes that Qt understands.
 STYLES = {"text-align", "font-style", "font-weight", "font-variant", "font-size", "text-transform", "letter-spacing",
-          "vertical-align", "list-style-type", "display", "text-indent", "margin-top", "margin-right", "margin-bottom", "margin-left"}
+          "vertical-align", "list-style-type", "display", "text-indent", "width", "visibility",
+          *(f"{space}-{side}" for space in ("margin", "padding") for side in ("top", "right", "bottom", "left"))}
 SIZES = {"xx-small": 0.6, "x-small": 0.75, "small": 0.89, "medium": 1, "large": 1.2, "x-large": 1.5, "xx-large": 2}
 TAG_SIZES = {"h1": 1.8, "h2": 1.5, "h3": 1.25, "h4": 1.1, "h5": 1, "h6": 1, "small": 0.8, "big": 1.2}
 LISTS = {"none", "disc", "circle", "square", "decimal", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman"}
 ALIGNED = {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th", "dt", "dd", "blockquote", "body"}
-SPACED = ALIGNED - {"li", "td", "th", "dt", "dd", "body"}  # their margins come from the book
+LISTED = {"ul", "ol", "li", "dl", "dt", "dd"}  # their distances above and below come from the book, the indent is ours
+SPACED = ALIGNED - LISTED - {"td", "th", "body"}  # all their margins come from the book
+ABOVE = {"p": 12, "ul": 12, "ol": 12, "blockquote": 12}  # what Qt leaves above them and below, in pixels
+QUOTE = 1.5  # indent of quotations and lists in multiples of the text size
 EMPTY = {"br", "img", "hr", "col", "input", "wbr", "area", "meta", "link", "source"}
 
 
@@ -403,9 +407,9 @@ def declarations(css):
         name, (value, _, mark) = name.strip().lower(), value.lower().partition("!")
         if name == "list-style":
             name, value = "list-style-type", next((word for word in value.split() if word in LISTS), "")
-        if name == "margin" and (sides := value.split()):
+        if name in ("margin", "padding") and (sides := value.split()):
             for side, at in (("top", 0), ("right", 1), ("bottom", 2), ("left", 3)):  # a missing one is like the opposite
-                yield f"margin-{side}", sides[at if at < len(sides) else at - 2 if at - 2 in range(len(sides)) else 0], mark.strip() == "important"
+                yield f"{name}-{side}", sides[at if at < len(sides) else at - 2 if at - 2 in range(len(sides)) else 0], mark.strip() == "important"
         elif value := value.strip():
             yield name, value, mark.strip() == "important"
 
@@ -423,6 +427,9 @@ class Element:
     def __init__(self, parent, before, tag, classes=(), name=""):
         self.parent, self.before, self.tag, self.classes, self.name = parent, before, tag, classes, name
         self.scale, self.root, self.align, self.raised, self.hidden, self.css = 1.0, 1.0, None, False, False, ""
+        self.above, self.below = ABOVE.get(tag, 0), ABOVE.get(tag, 0)  # space in pixels
+        self.rule = None  # width of a line, as an attribute
+        self.gap = False  # an invisible line
         self.capitals = ""  # style of the small letters where the book wants small capitals
         self.indent, self.left, self.inset = 0, 0, 0  # of the first line, of the left edge, and what both edges take, in pixels
 
@@ -490,14 +497,23 @@ class Element:
         if self.tag in ("ul", "ol") and (value := found.get("list-style-type", "").replace("latin", "alpha")) in LISTS:
             css.append(f"list-style-type: {value}")
         self.left, self.inset = parent.left, parent.inset
-        for side in ("top", "bottom", "left", "right") if self.tag in SPACED else ():
-            value = found.get(f"margin-{side}", "")
-            space = 0 if value == "auto" else width / size * float(value[:-1]) / 100 if re.fullmatch(r"\d+\.?\d*%", value) else \
-                length(value, self.scale, self.root)
-            if space is None:
-                space = 40 / size if self.tag == "blockquote" and side in ("left", "right") else None  # what Qt gives it
+
+        def distance(value):
+            if re.fullmatch(r"\d+\.?\d*%", value):
+                return width / size * float(value[:-1]) / 100
+            return 0 if value == "auto" else length(value, self.scale, self.root)
+        for side in ("top", "bottom", "left", "right") if self.tag in SPACED else ("top", "bottom") if self.tag in LISTED else ():
+            space, inner = distance(found.get(f"margin-{side}", "")), distance(found.get(f"padding-{side}", "")) or 0
+            if space is None and self.tag == "blockquote" and side in ("left", "right"):
+                space = QUOTE
+            if inner and self.tag in SPACED:
+                space = inner + (ABOVE.get(self.tag, 0) / size if space is None and side in ("top", "bottom") else space or 0)
             if space is not None:
                 space = min(max(space, 0), 4) * size
+                if side == "top":
+                    self.above = space
+                elif side == "bottom":
+                    self.below = space
                 if side in ("left", "right"):  # the text keeps most of the column, however deep it is
                     space = min(space, max(0.4 * width - self.inset, 0))
                     self.inset += space
@@ -510,6 +526,10 @@ class Element:
             self.indent = 0  # Qt would move the bullet too
         if self.tag in ALIGNED and (self.indent or value is not None):
             css.append(f"text-indent: {max(self.indent, -self.left):.0f}px")  # it may hang, but only over the margin
+        if self.tag == "hr" and found.get("visibility") == "hidden":
+            self.gap = True
+        elif self.tag == "hr" and (match := re.fullmatch(r"(\d+\.?\d*)(%|px|em)", found.get("width", ""))):
+            self.rule = f"{float(match[1]) * (size if match[2] == 'em' else 1):.0f}{'%' if match[2] == '%' else ''}"
         self.css = "; ".join(css)
         # Qt takes "justify" only from an attribute. Headings would have holes between the words.
         value = {"start": "left", "end": "right"}.get(found.get("text-align"), found.get("text-align"))
@@ -547,6 +567,56 @@ def css_index(rules, wanted):
     return index
 
 
+def with_style(attributes, css):
+    style = re.search(r"""(?i)(?<![\w:-])style\s*+=\s*+(?:"[^"]*+"|'[^']*+')""", attributes)
+    if style:
+        return f"{attributes[:style.end() - 1]}; {css}{attributes[style.end() - 1:]}"
+    return f' style="{css}"{attributes}'
+
+
+EPIGRAPH = re.compile(r"""(?i)(?<![\w:-])(?:class|role|epub:type)\s*=\s*["'](?:[^"']*\s)?(?:doc-)?epigraph(?=[\s"'])""")
+
+
+def epigraphs(text, size):
+    """Set quotations at the start of a chapter and signed ones: the signature on the right, close under the words."""
+    out, stack, under = [], [], False  # under: right under a heading
+    for piece in re.finditer(r"<(/?)([A-Za-z][\w:-]*+)([^<>]*+)>|[^<]++|<", text):
+        whole, (end, tag, attributes) = piece[0], piece.groups()
+        out.append(whole)
+        tag = (tag or "").lower()
+        if not tag:
+            under = under and not whole.strip()
+        elif re.fullmatch("h[1-6]", tag):
+            under = bool(end)
+        elif tag == "p" and not end:
+            for quote in stack:
+                quote[3].append(len(out) - 1)
+        elif tag in ("blockquote", "div", "section", "aside") and not end and not attributes.endswith("/"):
+            stack.append((tag, len(out) - 1, under, []))
+            if len(stack) > 50:
+                return text  # broken, and slow to go through
+        elif end and (at := next((i for i in range(len(stack) - 1, -1, -1) if stack[i][0] == tag), None)) is not None:
+            (_, start, headed, lines), marked = stack[at], bool(EPIGRAPH.search(out[stack[at][1]]))
+            del stack[at:]
+            if not marked and tag != "blockquote":
+                continue
+            words = {a: clean(plain_text("".join(out[a:b]))) or "" for a, b in zip(lines, (*lines[1:], len(out)))}
+            lines = [line for line in lines if words[line]]
+            dash = [words[line][0] in "—–―-" for line in lines[-2:]]
+            signed = dash == [False, True] and len(words[lines[-1]]) < 150  # more dashes are a conversation
+            if not marked and not signed:
+                continue
+            looks = [(start, f"margin: {(1.5 if headed else 0.8) * size:.0f}px {QUOTE * size:.0f}px 0px")]
+            if signed:
+                looks += [(lines[-2], "margin-bottom: 0px"), (lines[-1], "margin-top: 0px; text-align: right")]
+            if lines:
+                looks.append((lines[-1], f"margin-bottom: {0.8 * size:.0f}px"))
+            for line, css in looks:
+                name = re.match(r"<[\w:-]+", out[line])[0]
+                out[line] = f"{name}{with_style(out[line][len(name):-1], css)}>"
+    return "".join(out)
+
+
 def small_capitals(text, style):
     pieces = re.split(r"(&[#\w]{1,10};)", text)  # entities stay as they are
     for at in range(0, len(pieces), 2):
@@ -565,10 +635,13 @@ def styled(text, rules, size, wanted=STYLES, width=600):
     classes, names = {c for part in parts for c in part[1]}, {part[2] for part in parts}
     siblings = any("+" in rule[0] for found in index.values() for rule in found)
     known, out, work = {}, [], 0
+    below = 0  # space under an element that just ended; Qt forgets it, so the next one gets it above
     stack = [[Element(None, None, ""), "", 0, None]]  # element, tag, where it starts in out, the child before
     for piece in re.finditer(r"<(/?)([A-Za-z][\w:-]*+)([^<>]*+)>|[^<]++|<", text):
         whole, (end, tag, attributes) = piece[0], piece.groups()
         if not tag:
+            if whole.strip():
+                below = 0
             style = wanted is STYLES and stack[-1][0].capitals
             out.append(small_capitals(whole, style) if style else whole)
             continue
@@ -578,6 +651,8 @@ def styled(text, rules, size, wanted=STYLES, width=600):
             at = next((i for i in range(len(stack) - 1, 0, -1) if stack[i][1] == tag), 0)
             if at:
                 hidden = next((s[2] for s in stack[at:at + 1] if s[0].hidden), None)
+                if tag in ("div", "blockquote") and hidden is None:
+                    below = max(below, stack[at][0].below)
                 del stack[at:]
                 if hidden is not None:
                     del out[hidden:]
@@ -616,18 +691,22 @@ def styled(text, rules, size, wanted=STYLES, width=600):
             continue
         if not empty:
             stack.append([element, tag, len(out), None])
-        extra = ""
+        extra, css = "", element.css
+        if below > element.above and tag in ("p", "div", "ul", "ol", "dl", "blockquote"):
+            css += f"{'; ' if css else ''}margin-top: {below:.0f}px"
+        below = 0
+        if element.gap:
+            out.append('<p style="margin: 0px">&#160;</p>')  # Qt would leave a dot of a line without width
+            continue
+        if element.rule:
+            attributes = f' width="{element.rule}"' + re.sub(r"""(?i)(?<![\w:-])width\s*+=""", "x-width=", attributes)
         if wanted is STYLES and element.align and tag in ALIGNED:
             attributes = re.sub(r"""(?i)(?<![\w:-])align\s*+=\s*+("[^"]*+"|'[^']*+'|[^\s"'>]++)""", "", attributes)
             justified_heading = element.align == "justify" and re.fullmatch("h[1-6]", tag)
             extra = f' align="{"left" if justified_heading else element.align}"'
-        if wanted is STYLES and element.css:
-            style = re.search(r"""(?i)(?<![\w:-])style\s*+=\s*+(?:"[^"]*+"|'[^']*+')""", attributes)
-            if style:
-                attributes = f"{attributes[:style.end() - 1]}; {element.css}{attributes[style.end() - 1:]}"
-            else:
-                extra += f' style="{element.css}"'
-        out.append(f"<{piece[2]}{extra}{attributes}>" if extra or element.css else whole)
+        if wanted is STYLES and css:
+            attributes = with_style(attributes, css)
+        out.append(f"<{piece[2]}{extra}{attributes}>" if extra or css or element.rule else whole)
     return "".join(out)
 
 

@@ -17,7 +17,7 @@ from PySide6.QtCore import (QT_TR_NOOP, QAbstractTableModel, QCollator, QItemSel
                             QEasingCurve, QEvent, QPoint, QPropertyAnimation, QSignalBlocker, QRect, QRectF, QSize, Qt, QThread, QTimer, QTranslator, QUrl,
                             QVariantAnimation, Signal)
 from PySide6.QtGui import (QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QFontInfo, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter, QPainterPath,
-                           QPixmap, QPixmapCache, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextLength)
+                           QPixmap, QPixmapCache, QShortcut, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextLength, QTextListFormat)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
                                QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
@@ -778,6 +778,7 @@ class Page(QTextBrowser):
             self.place_pictures()
             self.find_captions()
         self.find_headings(marked=not normalize)
+        self.indent_lists()
         if self.alignment:
             self.align()
         self.space_lines()
@@ -804,6 +805,16 @@ class Page(QTextBrowser):
             cursor.setPosition(first)
             cursor.setPosition(first + count, QTextCursor.MoveMode.KeepAnchor)
             cursor.setCharFormat(look)
+
+    def indent_lists(self):
+        """All as much as the widest number needs, so that none sticks out of the column."""
+        letters, widest = QFontMetricsF(self.font()), catalog.QUOTE * self.size_
+        block = self.document().begin()
+        while block.isValid():
+            if (items := block.textList()) and items.format().style().value <= QTextListFormat.Style.ListDecimal.value:
+                widest = max(widest, letters.horizontalAdvance(items.itemText(block)) + 0.5 * self.size_)
+            block = block.next()
+        self.document().setIndentWidth(widest)
 
     def align(self):
         """The usual text as the user wants it. What stands in the middle or on the right stays there."""
@@ -1711,7 +1722,9 @@ class Reader(QDialog):
         own, chapter = self.settings.get("reader_font") != PUBLISHER, self.page.chapter
         normalize = self.settings.get("reader_normalize", True)
         rules = f"a {{ color: {self.look['accent']}; }}\nimg {{ max-width: 100%; }}\nfigcaption {{ font-size: small; }}\n"
-        found = []
+        indent, found = round(catalog.QUOTE * self.page.size_), []
+        rules += (f"blockquote {{ margin: 12px {indent}px; }}\nli {{ margin-bottom: {0.35 * self.page.size_:.0f}px; }}\n"
+                  f"dt {{ font-weight: bold; }}\ndd {{ margin-left: {indent}px; }}\n")
         for level in range(1, 7):
             above, below = self.page.heading_margins(level)
             rules += (f"h{level} {{ font-size: {catalog.TAG_SIZES[f'h{level}'] * self.page.size_:.0f}px; font-weight: bold; "
@@ -1719,6 +1732,10 @@ class Reader(QDialog):
         try:
             text, found = self.book.html(chapter, normalize), self.book.rules(chapter)
             text = catalog.styled(text, found, self.page.size_, {"display"} if normalize else catalog.STYLES, self.page.column())
+            if normalize:
+                text = catalog.epigraphs(text, self.page.size_)
+                text = re.sub(r"(?i)<hr\b[^<>]*>", "<hr>", text)
+            text = re.sub(r"(?i)<hr\b(?![^<>]*\swidth\s*=)", '<hr width="25%"', text)  # short, in the middle
             text = self.picture_sizes(text)
             rules += self.picture_rules(found)
             for name in {n for names in re.findall(r"""(?i)\bclass\s*=\s*["']([^"'<>]*)""", text) for n in names.split()}:

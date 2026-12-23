@@ -865,6 +865,12 @@ class Windows(Base):
                 ("p { margin: 10% } p { margin-top: auto }", "<p>x</p>", "margin-top: 0px; margin-bottom: 60px; margin-left: 60px"),
                 ("div { margin-left: 90em }", "<div><div><div><div>x</div></div></div></div>", "margin-left: 0px"),
                 ("div { text-indent: 1em } p { font-size: 2em }", "<div><p>x</p></div>", "text-indent: 20px"),
+                ("p { margin: 0; padding-left: 1em }", "<p>x</p>", "margin-left: 20px"),
+                ("p { padding-top: 1em }", "<p>x</p>", "margin-top: 32px"),
+                (".q { margin: 1em 0 } p { margin: 0 }", '<div class="q"><p>a</p></div><p>x</p>', "margin-top: 20px"),
+                (".q { margin: 1em 0 } p { margin: 2em 0 }", '<div class="q"><p>a</p></div><p>x</p>', "margin-top: 40px"),
+                (".q { margin: 1em 0 } p { margin: 0 }", '<div class="q"><p>a</p></div>text<p>x</p>', "margin-top: 0px"),
+                ("li { margin: 1em 5em }", "<ul><li>x</li></ul>", "margin-top: 20px; margin-bottom: 20px"),
                 ("p { text-indent: -2em }", "<p>x</p>", "text-indent: 0px"),
                 ("", '<p style="font-size: 1.5em">x</p>', "font-size: 30px")):
             tag = catalog.re.search(r"<[^<>]*>(?=x<)", look(css, body))[0]
@@ -874,6 +880,9 @@ class Windows(Base):
         self.assertIn('<p align="justify">', look("body { text-align: justify }", "<p>x</p>"))
         self.assertIn('<h1 align="left"', look("body { text-align: justify }", "<h1>x</h1>"))
         self.assertIn('<p align="center">', look("body { text-align: justify }", '<div align="center"><p>x</p></div>'))
+        self.assertIn('<hr width="45%"', look("hr { width: 45% }", '<hr width="9"/>'))
+        self.assertIn('<hr width="30"', look("hr { width: 1.5em }", "<hr/>"))
+        self.assertNotIn("<hr", look("hr { visibility: hidden }", "<p>a</p><hr/><p>b</p>"))
         hidden = ".h { display: none }"
         self.assertEqual(look(hidden, 'a<p class="h">b<i>c</i></p>d<img class="h"/>e'), '<div class="x-body">ade</div>')
         self.assertIn("text", look(hidden, '<span class="h">text'))  # never closed: better too much than nothing
@@ -1340,6 +1349,65 @@ class Windows(Base):
             self.assertGreaterEqual(reader.fonts.findText("Jiné"), 0)
             self.assertEqual(self.cat.get("reader_font"), "Nějaké systémové")
         reader.close()
+
+    def test_quotes_lists_and_lines(self):
+        samples.write(self.lib / "a.epub")
+        self.cat.set("reader_size", 20)
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.resize(1000, 800)
+        reader.show()
+        for normalize in (True, False):
+            reader.change_text(reader_normalize=normalize)
+            qt.processEvents()
+            document = reader.page.document()
+            block = lambda text, document=document: document.find(text).block()
+            quote = block("Značka. Loď").blockFormat()
+            self.assertEqual((quote.leftMargin(), quote.rightMargin()), (30, 30))
+            self.assertEqual(block("Vysvětlení").blockFormat().leftMargin(), 30)
+            self.assertTrue(document.find("Pojem", document.find("Seznam pojmů")).charFormat().font().bold())
+            self.assertGreater(block("odrážka").blockFormat().bottomMargin(), 5)
+            number = block("velké číslo")
+            wide = app.QFontMetricsF(reader.page.font()).horizontalAdvance(number.textList().itemText(number))
+            self.assertGreater(document.indentWidth(), wide)
+            lines, at = [], document.begin()
+            while at.isValid():
+                if at.blockFormat().hasProperty(app.QTextFormat.Property.BlockTrailingHorizontalRulerWidth.value):
+                    lines.append(at.blockFormat().lengthProperty(app.QTextFormat.Property.BlockTrailingHorizontalRulerWidth.value).value(100))
+                at = at.next()
+            self.assertEqual(lines, [25, 25, 25] if normalize else [25, 60])
+        layout = document.documentLayout()  # under a quotation made of a <div>
+        above, below = block("Styl. Loď"), block("Styl. Loď").next()
+        gap = layout.blockBoundingRect(below).top() - layout.blockBoundingRect(above).bottom()
+        self.assertAlmostEqual(gap, 20, delta=1)
+        reader.close()
+
+    def test_epigraphs(self):
+        quote = '<blockquote epub:type="epigraph"><p><em>Slova.</em></p><p class="attrib">—Autor</p></blockquote>'
+        texts = (f"<h1>Kapitola</h1>{quote}<p>Dál.</p>", quote.replace(' epub:type="epigraph"', "") + "<p>Dál.</p>",
+                 '<h1>K</h1><div class="big epigraph"><div><p>Slova.</p></div><p>&#8212;Autor</p><p> </p></div><p>Dál.</p>',
+                 "<blockquote><p>– Ahoj.</p><p>– Nazdar.</p></blockquote><p>Dál.</p>",
+                 '<div class="epigraph-x"><p>Slova.</p><p>—Autor</p></div><p>Dál.</p>')
+        self.cat.set("reader_size", 20)
+
+        def open_reader(chapter):
+            make_epub(self.lib / f"{chapter}.epub", body=texts[chapter])
+            return app.Reader(None, "a", catalog.open_book(self.lib / f"{chapter}.epub", "epub"), self.cat)
+        for chapter, above in ((0, 30), (1, 16), (2, 30)):
+            reader = open_reader(chapter)
+            reader.show()
+            page = reader.page.document()
+            words, name = page.find("Slova.").block(), page.find("Autor").block()
+            look, sign = words.blockFormat(), name.blockFormat()
+            self.assertEqual((look.topMargin(), look.bottomMargin(), look.leftMargin(), look.rightMargin()), (above, 0, 30, 30), chapter)
+            self.assertEqual((sign.topMargin(), sign.bottomMargin(), sign.leftMargin(), sign.rightMargin()), (0, 16, 30, 30), chapter)
+            self.assertTrue(sign.alignment() & Qt.AlignmentFlag.AlignRight)
+            reader.close()
+        for chapter, words in ((3, "Nazdar"), (4, "Autor")):
+            reader = open_reader(chapter)
+            reader.show()
+            page = reader.page.document()
+            self.assertFalse(page.find(words).block().blockFormat().alignment() & Qt.AlignmentFlag.AlignRight)
+            reader.close()
 
     def test_click_elsewhere_closes_the_settings(self):
         make_epub(self.lib / "a.epub")
