@@ -17,7 +17,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from PySide6.QtCore import QBuffer, QEventLoop, QIODevice, QPoint, QPointF, Qt, QTimer, QTranslator, QUrl
 from PySide6.QtGui import QAccessible, QColor, QImage, QTextDocument, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLabel, QToolButton, QWidget
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLabel, QPushButton, QToolButton, QWidget
 
 import app
 import catalog
@@ -652,8 +652,11 @@ class Windows(Base):
         show = lambda: app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
         reader = show()
         reader.show()
-        choose = lambda value: reader.spacings.setCurrentIndex(reader.spacings.findData(value))
-        self.assertEqual(reader.spacings.currentText(), "1,5")
+        def choose(value):
+            slider, values, _ = reader.sliders["reader_spacing"]
+            slider.setValue(values.index(value))
+        shown = lambda: reader.sliders["reader_spacing"][2].text()
+        self.assertEqual(shown(), "1,5")
         choose(1.3)
         height = reader.page.document().size().height()
         reader.page.verticalScrollBar().setValue(1500)
@@ -664,23 +667,23 @@ class Windows(Base):
         reader.kinds[1].click()
         self.assertEqual(reader.page.font().family(), "Source Sans 3")
         self.assertEqual([b.isChecked() for b in reader.kinds], [False, True])
-        reader.change_text("reader_font", "Verdana")
+        reader.change_text(reader_font="Verdana")
         self.assertFalse(any(b.isChecked() for b in reader.kinds))
         reader.close()
         reader = show()
         reader.show()
-        self.assertEqual((reader.page.font().family(), reader.spacing, reader.spacings.currentText()), ("Verdana", 1.75, "1,75"))
+        self.assertEqual((reader.page.font().family(), reader.spacing, shown()), ("Verdana", 1.75, "1,75"))
         block = reader.page.document().begin()
         while block.isValid():  # the book must not override the chosen font
             self.assertFalse(block.begin().fragment().charFormat().fontFamilies())
             block = block.next()
         for family in ("Literata", "Georgia"):  # the same distance whatever the font adds on its own
-            reader.change_text("reader_font", family)
+            reader.change_text(reader_font=family)
             reader.page.setHtml("<p>" + "slovo " * 300 + "</p>")
             reader.space_lines()
             lines = reader.page.document().begin().layout()
             self.assertAlmostEqual(lines.lineAt(2).y() - lines.lineAt(1).y(), 1.75 * 18, delta=1.1)
-        reader.change_text("reader_font", app.PUBLISHER)  # also when the book brings a font unlike the one of the theme
+        reader.change_text(reader_font=app.PUBLISHER)  # also when the book brings a font unlike the one of the theme
         for value in (1.5, 2.25):
             choose(value)
             reader.page.setHtml("<p style=\"font-family: Arial\">" + "slovo " * 300 + "</p>")
@@ -688,6 +691,105 @@ class Windows(Base):
             lines = reader.page.document().begin().layout()
             self.assertAlmostEqual(lines.lineAt(2).y() - lines.lineAt(1).y(), value * 18, delta=1.1)
         reader.close()
+
+    def test_reading_settings(self):
+        make_epub(self.lib / "a.epub", body="<p>" + "slovo " * 400 + "</p>")
+        self.addCleanup(lambda: app.apply_theme("light"))
+        app.apply_theme("light")
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.resize(1400, 700)
+        reader.show()
+        width = reader.page.viewport().width()
+        reader.show_panel.click()
+        self.assertEqual((reader.panel.isVisible(), reader.page.viewport().width()), (True, width))  # the text stays put
+        self.assertLessEqual(reader.panel.geometry().bottom(), reader.height())
+        checked = lambda: [key for key, button in reader.swatches.items() if button.isChecked()]
+        self.assertEqual(checked(), ["light"])  # follows the application
+        for key, (_, palette) in app.PAGES.items():
+            reader.swatches[key].click()
+            self.assertEqual((checked(), self.cat.get("reader_page")), ([key], key))
+            corner = reader.page.grab().toImage().pixelColor(60, 5).name()
+            self.assertEqual(corner, palette["page"])
+        reader.sliders["reader_width"][0].setValue(0)
+        self.assertLess(reader.page.viewport().width(), 0.85 * width)
+        reader.sliders["reader_size"][0].setValue(9)
+        self.assertEqual((reader.size_, self.cat.get("reader_size")), (30, 30))
+        next(b for b in reader.panel.findChildren(QPushButton) if b.text() == "Výchozí nastavení").click()
+        self.assertEqual((checked(), reader.size_, reader.page.viewport().width()), (["light"], 18, width))
+        QTest.keyClick(reader.fonts, Qt.Key.Key_Escape)
+        self.assertEqual((reader.panel.isVisible(), reader.isVisible()), (False, True))
+        reader.close()
+        self.assertFalse(reader.isVisible())
+
+    def test_contents_of_a_book(self):
+        make_epub(self.lib / "a.epub", body="<p>slovo </p>" * 400)
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        book.contents = lambda: [("Úvod", 0, "", 0), ("Díl první", 0, "a", 0), ("Bouře", 0, "b", 1), ("Ticho", 0, "c", 1), ("Závěr", 0, "d", 0)]
+        reader = app.Reader(None, "a", book, self.cat)
+        reader.show()
+        self.assertEqual(reader.position.text(), "Část 1 z 1")
+        self.assertEqual([item.childCount() for item in reader.items], [0, 2, 0, 0, 0])
+        reader.page.verticalScrollBar().setValue(3000)
+        line = lambda: reader.page.cursorForPosition(QPoint(0, 0)).position()
+        top = line()
+        reader.show_contents.click()
+        self.assertTrue(reader.contents.isVisible())
+        self.assertLess(abs(line() - top), 15)
+        for text, shown in (("bou", [False, True, True, False, False]), ("dil", [False, True, True, True, False]), ("", [True] * 5)):
+            reader.wanted.setText(text)
+            self.assertEqual([not item.isHidden() for item in reader.items], shown, text)
+        reader.open_entry(reader.items[2])
+        self.assertIs(reader.contents.currentItem(), reader.items[2])
+        reader.wanted.setFocus()
+        QTest.keyClick(reader.wanted, Qt.Key.Key_Escape)
+        self.assertEqual((reader.side.isVisible(), reader.isVisible()), (False, True))
+        reader.close()
+
+    def test_big_text_is_a_heading(self):
+        words = "The Victory of Airpower over a Fielded Army as Told by the Airmen Who Fought in It "
+        make_epub(self.lib / "a.epub", body=f'<p align="justify"><font size="6"><b>{words}</b></font></p><h2 align="center">{words}</h2>'
+                  f'<p align="justify"><font size="6">T</font>{words * 3}</p>')
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.resize(600, 700)
+        reader.show()
+        for steps in (0, 3):
+            reader.zoom(steps)
+            blocks = [reader.page.document().begin()]
+            blocks += [blocks[0].next(), blocks[0].next().next()]
+            flags = Qt.AlignmentFlag
+            for block, side in zip(blocks, (flags.AlignLeft, flags.AlignHCenter, flags.AlignJustify)):
+                self.assertTrue(block.blockFormat().alignment() & side, block.text()[:20])
+            for block, spacing in zip(blocks, (1.3, 1.3, 1.5)):
+                last = block.layout().lineCount() - 1
+                font = app.QFontInfo(block.begin().fragment().charFormat().font()).pixelSize() if spacing == 1.3 else reader.size_
+                pitch = block.layout().lineAt(last).y() - block.layout().lineAt(last - 1).y()
+                self.assertAlmostEqual(pitch / font, spacing, delta=0.06)
+        reader.normalize.click()  # off: the way the book has it
+        self.assertFalse(self.cat.get("reader_normalize"))
+        self.assertTrue(reader.page.document().begin().blockFormat().alignment() & flags.AlignJustify)
+        reader.close()
+
+    def test_mobi_text_in_an_odd_size(self):
+        text = "slovo " * 50
+        for size, small in (("1", "1"), ("-1", "-2"), ("+1", "2")):
+            pages = catalog.usual_size([f'<font size="6">Nadpis</font><p><font size="{size}" color="red">{text}</font></p></font>',
+                                        f'<font size="{small}">drobné</font><font size={size}>{text}</font>'])
+            self.assertIn('<font size="6">Nadpis', pages[0])
+            self.assertIn(f'<font size="3" color="red">{text}', pages[0])
+            self.assertIn(f'<font size="3">{text}', pages[1])
+            self.assertEqual('size="3">drobné' in pages[1], size == small)
+        mixed = [f'<font size="1">{text}</font>{text * 2}']
+        self.assertEqual(catalog.usual_size(mixed), mixed)
+
+    def test_mobi_contents_skip_the_note_on_blank_pages(self):
+        note = "THIS PAGE INTENTIONALLY LEFT BLANK"
+        parts = f"<p>{note} Enemy Action</p>", f"<p>{note}</p><p>Epilogue</p>", f"<p>{note}</p>", "<p>Konec</p>"
+        make_mobi(self.lib / "a.mobi", text=("<html><body>" + "<mbp:pagebreak/>".join(parts) + "</body></html>").encode())
+        book = catalog.open_book(self.lib / "a.mobi", "mobi")
+        self.assertEqual([entry[:2] for entry in book.contents()], [("Enemy Action", 0), ("Epilogue", 1), ("Konec", 3)])
+        self.assertIn(note, book.html(0))
+        self.assertEqual(book.html(0, normalize=True).count("<p>Enemy Action</p>"), 1)
+        book.close()
 
     def test_finishing_a_book(self):
         make_epub(self.lib / "a.epub", body="<p>slovo </p>" * 200)
@@ -698,14 +800,14 @@ class Windows(Base):
         window.read(window.model.index(0, 0))
         reader, book = next(iter(window.readers)), window.books[0]["id"]
         status = lambda: next(b["status"] for b in window.catalog.books() if b["id"] == book)
-        self.assertEqual((reader.forward.text(), status()), ("Dočteno", "reading"))
+        self.assertEqual((reader.done_reading.isVisibleTo(reader), status()), (True, "reading"))
         reader.page.verticalScrollBar().setValue(500)
-        reader.forward.click()
+        reader.done_reading.click()
         self.assertEqual(status(), "read")
         reader.reopen()  # a wrong click loses neither the status nor the place
         reader.remember()
         self.assertEqual((status(), len(window.catalog.places(book))), ("reading", 1))
-        reader.forward.click()
+        reader.done_reading.click()
         reader.stars[3].click()
         reader.accept()
         self.assertEqual((window.books[0]["status"], window.books[0]["rating"]), ("read", 4))
@@ -724,8 +826,8 @@ class Windows(Base):
             self.assertTrue(55 <= block.layout().lineAt(1).textLength() <= 78, block.layout().lineAt(1).textLength())
         check()
         for family, size in (("Literata", 18), ("Source Sans 3", 24)):
-            reader.change_text("reader_size", size)
-            reader.change_text("reader_font", family)
+            reader.change_text(reader_size=size)
+            reader.change_text(reader_font=family)
             check()
         for width in (1300, 1700):
             reader.resize(width, 800)
@@ -1075,10 +1177,10 @@ class Windows(Base):
                 parts = [p / 12.92 if p <= 0.04045 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
                 light.append(0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2] + 0.05)
             return max(light) / min(light)
-        for c in (app.LIGHT, app.DARK):
+        for c in (app.LIGHT, app.DARK, app.SEPIA, app.SAGE):
             for text, back in (("text", "window"), ("text", "field"), ("text", "selected"), ("text", "hover"), ("text", "card"),
                                ("text", "page"), ("muted", "window"), ("accent", "selected"), ("star", "card"), ("danger", "button"),
-                               ("danger", "hover")):
+                               ("danger", "hover"), ("star", "page"), ("muted", "page"), ("accent", "page")):
                 self.assertGreaterEqual(contrast(c[text], c[back]), 4.5, (text, back))
             self.assertGreaterEqual(contrast("#ffffff", c["primary"]), 4.5)
 

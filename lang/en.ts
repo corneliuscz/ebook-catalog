@@ -104,7 +104,7 @@ Ctrl or Shift + click	Select more books
 Ctrl+A	Select all books
 Right mouse button	Menu for the selected books
 In the reader
-Ctrl+← and Ctrl+→	Previous and next part
+Ctrl+← and Ctrl+→	Previous and next section
 Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
     </message>
     <message>
@@ -176,14 +176,6 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>Unknown author</translation>
     </message>
     <message>
-        <source>← Předchozí</source>
-        <translation>← Previous</translation>
-    </message>
-    <message>
-        <source>Další →</source>
-        <translation>Next →</translation>
-    </message>
-    <message>
         <source>Zmenšit písmo</source>
         <translation>Smaller text</translation>
     </message>
@@ -216,14 +208,6 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>How did you like it?</translation>
     </message>
     <message>
-        <source>Patkové písmo</source>
-        <translation>Serif font</translation>
-    </message>
-    <message>
-        <source>Bezpatkové písmo</source>
-        <translation>Sans serif font</translation>
-    </message>
-    <message>
         <source>Písmo</source>
         <translation>Font</translation>
     </message>
@@ -237,11 +221,91 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
     </message>
     <message>
         <source>Tuto část knihy nelze zobrazit: {}</source>
-        <translation>This part of the book cannot be shown: {}</translation>
+        <translation>This section of the book cannot be shown: {}</translation>
     </message>
     <message>
         <source>Dočteno</source>
         <translation>Finished</translation>
+    </message>
+    <message>
+        <source>Světlá</source>
+        <translation>Light</translation>
+    </message>
+    <message>
+        <source>Sépiová</source>
+        <translation>Sepia</translation>
+    </message>
+    <message>
+        <source>Šalvějová</source>
+        <translation>Sage</translation>
+    </message>
+    <message>
+        <source>Tmavá</source>
+        <translation>Dark</translation>
+    </message>
+    <message>
+        <source>Předchozí část</source>
+        <translation>Previous section</translation>
+    </message>
+    <message>
+        <source>Další část</source>
+        <translation>Next section</translation>
+    </message>
+    <message>
+        <source>Nastavení čtení</source>
+        <translation>Reading settings</translation>
+    </message>
+    <message>
+        <source>Zavřít obsah</source>
+        <translation>Close contents</translation>
+    </message>
+    <message>
+        <source>Hledat v obsahu…</source>
+        <translation>Search contents…</translation>
+    </message>
+    <message>
+        <source>Hledat v obsahu</source>
+        <translation>Search contents</translation>
+    </message>
+    <message>
+        <source>Barva stránky</source>
+        <translation>Page color</translation>
+    </message>
+    <message>
+        <source>Velikost písma</source>
+        <translation>Text size</translation>
+    </message>
+    <message>
+        <source>Šířka textu</source>
+        <translation>Text width</translation>
+    </message>
+    <message>
+        <source>Patkové</source>
+        <translation>Serif</translation>
+    </message>
+    <message>
+        <source>Bezpatkové</source>
+        <translation>Sans serif</translation>
+    </message>
+    <message>
+        <source>Normalizovat</source>
+        <translation>Normalize</translation>
+    </message>
+    <message>
+        <source>Opraví nadpisy a velikost textu v knihách se špatným formátováním.</source>
+        <translation>Fixes headings and text size in badly formatted books.</translation>
+    </message>
+    <message>
+        <source>Výchozí nastavení</source>
+        <translation>Reset to defaults</translation>
+    </message>
+    <message>
+        <source>Hotovo</source>
+        <translation>Done</translation>
+    </message>
+    <message>
+        <source>Část {} z {}</source>
+        <translation>Section {} of {}</translation>
     </message>
     <message>
         <source>Bez obálky</source>
@@ -711,7 +775,7 @@ Number: how many folder levels below the library are categories.</translation>
     </message>
     <message>
         <source>Část {}</source>
-        <translation>Part {}</translation>
+        <translation>Section {}</translation>
     </message>
     <message>
         <source>soubor není kniha MOBI, jen má její příponu</source>

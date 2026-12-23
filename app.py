@@ -19,7 +19,7 @@ from PySide6.QtGui import (QActionGroup, QColor, QDesktopServices, QFont, QFontD
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog,
                                QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QSpinBox, QSplitter, QStackedLayout, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+                               QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedLayout, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
                                QTableView, QTextBrowser, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import catalog
@@ -70,6 +70,14 @@ DARK = {"window": "#1f1f1f", "side": "#1a1a1a", "field": "#2a2a2a", "button": "#
         "primary_hover": "#4a75a3", "primary_down": "#2e4f72",
         "selected": "#373c42", "grid": "#151515", "card": "#262626", "blank": "#505356", "star": "#e0ac55", "danger": "#f59a92",
         "page": "#1c1c1c"}
+SEPIA = {**LIGHT, "window": "#f6ecd9", "side": "#f1e5cf", "field": "#fbf4e6", "button": "#efe3cc", "hover": "#e6d8bd",
+         "border": "#d8c8a9", "text": "#3b2f22", "muted": "#6b5a43", "selected": "#e8dcc4", "blank": "#9c8c72",
+         "star": "#8a4f0e", "page": "#f6ecd9"}
+SAGE = {**LIGHT, "window": "#e9efe4", "side": "#e2eadc", "field": "#f3f7f0", "button": "#dfe8d9", "hover": "#d3dfcc",
+        "border": "#bfcdb8", "text": "#26302a", "muted": "#52604d", "selected": "#d5e0d2", "blank": "#8a9685",
+        "star": "#8a4f0e", "page": "#e9efe4"}
+PAGES = {"light": (QT_TR_NOOP("Světlá"), LIGHT), "sepia": (QT_TR_NOOP("Sépiová"), SEPIA),
+         "sage": (QT_TR_NOOP("Šalvějová"), SAGE), "dark": (QT_TR_NOOP("Tmavá"), DARK)}  # colours of the reader
 ASSETS = (HERE / "assets").as_posix()
 colors = dict(LIGHT)  # the active set, changed in place by apply_theme
 
@@ -146,17 +154,37 @@ QLabel#heading { font-family: Literata, Georgia; font-size: 24px; font-weight: 6
 QLabel#author { font-size: 15px; }
 QPlainTextEdit#prose { border-color: %(window)s; background: %(window)s; padding: 0; font-size: 14px; }
 QPlainTextEdit#prose:focus { border-color: %(accent)s; }
-QFrame#end { background: %(page)s; }
+QFrame#contents { background: %(side)s; }
+QLabel#strong { font-weight: 600; }
+QTreeWidget#contents { border-color: %(side)s; }
+QTreeWidget#contents:focus { border-color: %(accent)s; }
+QTreeWidget#contents::branch:has-children:closed { image: url("%(assets)s/closed.svg"); }
+QTreeWidget#contents::branch:has-children:open { image: url("%(assets)s/down.svg"); }
+QFrame#end, QFrame#reading { background: %(page)s; }
+QPushButton#flat { border-color: transparent; background: transparent; padding: 4px 8px; }
+QPushButton#flat:hover { background: %(hover)s; }
+QPushButton#flat:checked { background: %(selected)s; }
+QPushButton#flat:focus { border-color: %(accent)s; }
+QScrollArea#panel { background: %(window)s; border: 1px solid %(border)s; border-radius: 10px; padding: 4px; }
+QWidget#sheet { background: %(window)s; }
+QToolButton#swatch { padding: 8px 0 6px; }
+QToolButton#swatch:checked { border-color: %(accent)s; background: %(selected)s; }
+QSlider { min-height: 22px; }
+QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: %(border)s; }
+QSlider::sub-page:horizontal { border-radius: 2px; background: %(accent)s; }
+QSlider::handle:horizontal { width: 14px; height: 14px; margin: -7px 0; border: 2px solid %(accent)s; border-radius: 9px;
+    background: %(window)s; }
+QSlider::handle:horizontal:hover, QSlider::handle:horizontal:focus { background: %(accent)s; }
 QToolButton#star { border: none; background: transparent; font-size: 22px; padding: 0; color: %(star)s; }
 QToolButton#star:hover { background: %(hover)s; }
 QToolButton#star:focus { background: %(selected)s; }
 """
 
 
-def icon(name, color="text"):
+def icon(name, color="text", palette=colors):
     """An SVG from assets in a theme colour, in the accent colour while its button is checked."""
     source, result = (HERE / "assets" / f"{name}.svg").read_text("utf-8"), QIcon()
-    for state, tint in ((QIcon.State.Off, colors[color]), (QIcon.State.On, colors["accent"])):
+    for state, tint in ((QIcon.State.Off, palette[color]), (QIcon.State.On, palette["accent"])):
         for size in (20, 40):  # normal and scaled displays
             pixmap = QPixmap()
             pixmap.loadFromData(source.replace("currentColor", tint).replace(
@@ -295,10 +323,10 @@ def star_buttons(rate):
     return buttons
 
 
-def show_stars(buttons, rating):
+def show_stars(buttons, rating, palette=colors):
     for number, button in enumerate(buttons, 1):
         button.setText("•" if not rating else "★" if number <= rating else "☆")
-        button.setStyleSheet("" if rating else f"color: {colors['muted']};")
+        button.setStyleSheet("" if rating else f"color: {palette['muted']};")
         button.setAccessibleDescription(tr("Nyní {} z 5").format(rating) if rating else tr("Zatím bez hodnocení"))
 
 
@@ -676,15 +704,20 @@ class Page(QTextBrowser):
     chapter = 0
     turned = 0  # touchpads send many small steps
     LINE = 68  # letters; longer lines make the eye lose its place
+    letters = LINE
+    arrows = ()  # the buttons that lie over the left and the right margin
 
     def resizeEvent(self, event):
         self.fit()  # first, because Qt breaks the lines for the width it finds here
         super().resizeEvent(event)
+        right = self.width() - self.verticalScrollBar().sizeHint().width()
+        for button, x in zip(self.arrows, (2, right - 42)):
+            button.setGeometry(x, (self.height() - 96) // 2, 40, 96)
 
     def fit(self):
         """Keep the text in a column in the middle, however wide the window is."""
         sample = "Příliš žluťoučký kůň úpěl ďábelské ódy a nikdo z nás nevěděl proč."
-        column = QFontMetricsF(self.font()).horizontalAdvance(sample) / len(sample) * self.LINE
+        column = QFontMetricsF(self.font()).horizontalAdvance(sample) / len(sample) * self.letters
         room = self.width() - self.verticalScrollBar().sizeHint().width()
         side = max(0, int((room - column) / 2 - self.document().documentMargin()))
         if self.viewportMargins().left() != side:
@@ -733,15 +766,17 @@ class FontDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
         if index.data(Qt.ItemDataRole.AccessibleDescriptionRole) == "separator":
             middle = option.rect.center().y()
-            painter.fillRect(option.rect.left() + 4, middle, option.rect.width() - 8, 1, QColor(colors["border"]))
+            painter.fillRect(option.rect.left() + 4, middle, option.rect.width() - 8, 1,
+                             QColor(self.parent().window().look["border"]))
         else:
             super().paint(painter, option, index)
 
 
 class Strip(QWidget):
     """The progress strip from the covers, filling up."""
-    def __init__(self, start):
+    def __init__(self, start, palette):
         super().__init__()
+        self.palette_ = palette
         self.setFixedHeight(4)
         self.part = 1.0
         if animations_enabled():
@@ -756,14 +791,24 @@ class Strip(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        draw_progress(QPainter(self), self.rect(), {"progress": self.part}, QColor(colors["border"]), colors["accent"])
+        draw_progress(QPainter(self), self.rect(), {"progress": self.part}, QColor(self.palette_["border"]), self.palette_["accent"])
+
+
+class Title(QLabel):
+    """One line that gets shorter with the window."""
+    def paintEvent(self, event):
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
+        QPainter(self).drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, text)
 
 
 class Reader(QDialog):
     SIZE, SMALLEST, LARGEST = 18, 12, 40  # text height in pixels
     BIG_PICTURE = 100  # pixels; smaller ones are symbols and initials that belong into the line
+    HEADING = 1.3  # line spacing of big text
     AFTER_CAPTION = 28  # pixels, against 12 between paragraphs
     SPACING, SPACINGS = 1.5, (1.3, 1.5, 1.75, 2.0, 2.25, 2.5)
+    WIDTHS = range(48, 101, 4)  # letters in a line
+    look = colors  # the colours of this window
 
     def __init__(self, parent, title, book, settings, file_id=None, place=None, entry=None):
         super().__init__(parent, Qt.WindowType.Window)
@@ -773,9 +818,10 @@ class Reader(QDialog):
         self.book, self.settings, self.file_id = book, settings, file_id
         self.entry = dict(entry) if entry else None  # the book in the catalog
         self.end = None  # the closing page, once the book is finished
-        reading = QWidget()  # its shortcuts sleep while the closing page is shown
+        self.reading = reading = QFrame(objectName="reading")  # its shortcuts sleep while the closing page is shown
         self.loaded = {}  # font file in the book: (number, family)
         self.captions = []  # cursors in the captions under pictures
+        self.headings = []  # cursors in the big text of headings
         self.place = place  # where to continue; cleared once the page is there
         self.page = Page(accessibleName=title)
         self.page.book = book
@@ -784,58 +830,65 @@ class Reader(QDialog):
         self.page.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.page.document().setDocumentMargin(48)
         self.page.anchorClicked.connect(self.follow)
-        self.back, self.forward = QPushButton(tr("← Předchozí")), QPushButton(tr("Další →"))
-        self.position = label()
-        self.position.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.back.clicked.connect(lambda: self.go(self.page.chapter - 1))
-        self.forward.clicked.connect(self.next)
-        for keys, step in (("Ctrl+Left", -1), ("Ctrl+Right", 1)):
+        self.back = icon_button("left", tr("Předchozí část"), "flat")
+        self.forward = icon_button("right", tr("Další část"), "flat")
+        for button, keys, step in ((self.back, "Ctrl+Left", -1), (self.forward, "Ctrl+Right", 1)):
+            button.setParent(self.page)
+            button.clicked.connect(lambda _=False, step=step: self.go(self.page.chapter + step))
             QShortcut(QKeySequence(keys), reading, lambda step=step: self.go(self.page.chapter + step))
-        self.smaller, self.larger = QPushButton("A−"), QPushButton("A+")
-        for button, name, keys, step in ((self.smaller, tr("Zmenšit písmo"), ("Ctrl+-",), -1),
-                                         (self.larger, tr("Zvětšit písmo"), ("Ctrl++", "Ctrl+="), 1)):
-            button.setAccessibleName(name)
-            button.setToolTip(f"{name} ({keys[0]})")
-            button.clicked.connect(lambda _=False, step=step: self.zoom(step))
-            for key in keys:
-                QShortcut(QKeySequence(key), reading, lambda step=step: self.zoom(step))
-        QShortcut(QKeySequence("Ctrl+0"), reading, lambda: self.change_text("reader_size", self.SIZE))
-        self.contents = QListWidget(accessibleName=tr("Obsah"), wordWrap=True)
-        self.contents.setResizeMode(QListView.ResizeMode.Adjust)
-        self.contents.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.page.arrows = self.back, self.forward
+        for keys, step in (("Ctrl+-", -1), ("Ctrl++", 1), ("Ctrl+=", 1)):
+            QShortcut(QKeySequence(keys), reading, lambda step=step: self.zoom(step))
+        QShortcut(QKeySequence("Ctrl+0"), reading, lambda: self.change_text(reader_size=self.SIZE))
         self.entries, self.sizes = book.contents(), book.sizes()
-        for name, _, _, level in self.entries:
-            self.contents.addItem("    " * level + name)
-        self.contents.itemActivated.connect(self.open_entry)
-        self.contents.itemClicked.connect(self.open_entry)
-        self.contents.hide()
-        self.show_contents = QPushButton(tr("Obsah"), checkable=True)
-        self.show_contents.toggled.connect(self.contents.setVisible)
+        self.build_contents()
+        self.show_contents = icon_button("list", tr("Obsah"), "flat", checkable=True)
+        self.show_contents.toggled.connect(self.open_contents)
         self.show_contents.setVisible(len(self.entries) > 1)
-        kinds = self.text_controls()
-        bar = QHBoxLayout()
-        bar.addWidget(self.back)
-        bar.addWidget(self.show_contents)
-        bar.addWidget(self.position, 1)
-        bar.addLayout(kinds)
-        bar.addWidget(self.fonts)
-        bar.addWidget(self.spacings)
-        bar.addWidget(self.smaller)
-        bar.addWidget(self.larger)
-        bar.addSpacing(12)
-        bar.addWidget(self.forward)
-        layout = QVBoxLayout(reading)
-        split = QSplitter()
-        split.addWidget(self.contents)
+        self.show_panel = QPushButton("Aa", objectName="flat", checkable=True, autoDefault=False,
+                                      accessibleName=tr("Nastavení čtení"), toolTip=tr("Nastavení čtení"))
+        self.show_panel.setStyleSheet("font-size: 15px; font-weight: 600; min-height: 20px;")
+        self.show_panel.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.show_panel.toggled.connect(self.open_panel)
+        name = Title(title)
+        name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        left = QHBoxLayout()
+        left.addWidget(self.show_contents)
+        left.addWidget(self.show_panel)
+        left.addStretch()
+        self.top = top = QGridLayout()
+        top.setContentsMargins(8, 8, 8, 8)
+        top.addLayout(left, 0, 0)
+        top.addWidget(name, 0, 1)
+        top.setColumnStretch(1, 1)
+        for column in (0, 2):  # as much on the right as on the left, so that the title is in the middle
+            top.setColumnMinimumWidth(column, 96)
+        self.position = label(muted=True)
+        self.position.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.done_reading = QPushButton(tr("Dočteno"), objectName="primary", autoDefault=False)
+        self.done_reading.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.done_reading.clicked.connect(self.finish)
+        bottom = QGridLayout()
+        bottom.setContentsMargins(16, 4, 16, 8)
+        bottom.setRowMinimumHeight(0, 30)  # the same with and without the button
+        bottom.addWidget(self.position, 0, 0, 1, 3)
+        bottom.addWidget(self.done_reading, 0, 2)
+        bottom.setColumnStretch(0, 1)
+        self.split = split = QSplitter()
+        split.addWidget(self.side)
         split.addWidget(self.page)
         split.setStretchFactor(1, 1)
-        split.setSizes([240, 620])
-        for button in self.findChildren(QPushButton):
-            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        split.setSizes([280, 580])
+        layout = QVBoxLayout(reading)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addLayout(top)
         layout.addWidget(split, 1)
-        layout.addLayout(bar)
+        layout.addLayout(bottom)
+        self.build_panel()
         self.pages = QStackedLayout(self)
         self.pages.addWidget(reading)
+        self.recolor(load=False)
         self.show_text()
         self.go(place[0] if place and place[0] < len(book.chapters) else 0)
         self.place = place
@@ -852,11 +905,22 @@ class Reader(QDialog):
             self.page.verticalScrollBar().setValue(self.page.verticalScrollBar().value() + self.page.cursorRect(cursor).top())
             self.place = None
 
-    def next(self):
-        if self.page.chapter + 1 < len(self.book.chapters):
-            self.go(self.page.chapter + 1)
-        elif self.save(status="read"):
+    def finish(self):
+        if self.save(status="read"):
+            self.show_panel.setChecked(False)
             self.show_end()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self.show_panel.isChecked():
+            self.show_panel.setChecked(False)  # Escape leaves the panel first, then the book
+        elif event.key() == Qt.Key.Key_Escape and self.side.isAncestorOf(self.focusWidget()):
+            self.show_contents.setChecked(False)
+        else:
+            super().keyPressEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.place_panel()
 
     def save(self, **values):
         try:
@@ -869,7 +933,7 @@ class Reader(QDialog):
     def show_end(self):
         self.end = QFrame(objectName="end")
         cover, picture = QLabel(), cover_pixmap(self.entry, QSize(200, 300))
-        strip = Strip(self.entry["progress"] or 0)  # from where this sitting began
+        strip = Strip(self.entry["progress"] or 0, self.look)  # from where this sitting began
         if picture:
             cover.setPixmap(picture)
             strip.setFixedWidth(picture.width())
@@ -877,7 +941,7 @@ class Reader(QDialog):
         title, author = Heading(self.entry["title"]), label(self.entry["author"] or tr("Neznámý autor"), muted=True)
         note = label(tr("Označeno jako přečtené. Přečtených knih v katalogu: {}").format(self.settings.count_read()), muted=True)
         self.stars, stars = star_buttons(self.rate), QHBoxLayout()
-        show_stars(self.stars, self.entry["rating"])
+        show_stars(self.stars, self.entry["rating"], self.look)
         stars.setSpacing(0)
         back, close = QPushButton(tr("Ještě nedočteno"), autoDefault=False), QPushButton(tr("Zavřít knihu"), objectName="primary")
         back.clicked.connect(self.reopen)
@@ -913,7 +977,7 @@ class Reader(QDialog):
         rating = 0 if number == self.entry["rating"] else number
         if self.save(rating=rating):
             self.entry["rating"] = rating
-            show_stars(self.stars, rating)
+            show_stars(self.stars, rating, self.look)
 
     def reopen(self):
         if self.save(status="reading"):
@@ -947,27 +1011,154 @@ class Reader(QDialog):
                 if number >= 0:
                     QFontDatabase.removeApplicationFont(number)
 
+    def build_contents(self):
+        """The book, a filter and the chapters, those of a part under it."""
+        self.side = QFrame(objectName="contents")
+        heading, self.close_contents = label(tr("Obsah")), icon_button("close", tr("Zavřít obsah"), "flat")
+        heading.setObjectName("group")
+        self.close_contents.clicked.connect(lambda: self.show_contents.setChecked(False))
+        top = QHBoxLayout()
+        top.addWidget(heading, 1)
+        top.addWidget(self.close_contents)
+        column = QVBoxLayout(self.side)
+        column.setContentsMargins(12, 8, 8, 8)
+        column.setSpacing(10)
+        column.addLayout(top)
+        if self.entry:
+            row, names = QHBoxLayout(), QVBoxLayout()
+            row.setSpacing(12)
+            names.setSpacing(2)
+            if picture := cover_pixmap(self.entry, QSize(44, 66)):
+                cover = QLabel()
+                cover.setPixmap(picture)
+                row.addWidget(cover)
+            title = label(self.entry["title"])
+            title.setObjectName("strong")
+            names.addStretch()
+            names.addWidget(title)
+            names.addWidget(label(self.entry["author"] or tr("Neznámý autor"), muted=True))
+            names.addStretch()
+            row.addLayout(names, 1)
+            column.addLayout(row)
+        self.wanted = QLineEdit(placeholderText=tr("Hledat v obsahu…"), accessibleName=tr("Hledat v obsahu"), clearButtonEnabled=True)
+        self.wanted.textChanged.connect(self.filter_contents)
+        column.addWidget(self.wanted)
+        self.contents = QTreeWidget(objectName="contents", accessibleName=tr("Obsah"), headerHidden=True, indentation=16)
+        self.contents.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.items, above = [], []  # above: the open parts, each with its level
+        for number, (name, _, _, level) in enumerate(self.entries):
+            while above and above[-1][0] >= level:
+                above.pop()
+            item = QTreeWidgetItem(above[-1][1] if above else self.contents, [name])
+            item.setToolTip(0, html.escape(name))  # long names are cut
+            item.setData(0, Qt.ItemDataRole.UserRole, number)
+            self.items.append(item)
+            above.append((level, item))
+        self.contents.setRootIsDecorated(any(item.childCount() for item in self.items))
+        self.contents.expandAll()
+        self.contents.itemActivated.connect(self.open_entry)
+        self.contents.itemClicked.connect(self.open_entry)
+        column.addWidget(self.contents, 1)
+        self.side.hide()
+
+    def open_contents(self, on):
+        def show():
+            self.side.setVisible(on)
+            self.split.refresh()  # the text gets its new width now, not in the next event
+        self.keep_line(show)
+        if on:
+            self.show_panel.setChecked(False)
+            self.contents.setFocus()
+            self.contents.scrollToItem(self.contents.currentItem())
+        else:
+            self.wanted.clear()
+            self.page.setFocus()
+
+    def filter_contents(self, text):
+        """A part stays when something in it is found, and everything in a part that is found itself."""
+        words = folded(text).split()
+
+        def look(item, inside=False):
+            found = inside or all(word in folded(item.text(0)) for word in words)
+            below = [look(item.child(i), found) for i in range(item.childCount())]
+            item.setHidden(not (found or any(below)))
+            return found or any(below)
+        for i in range(self.contents.topLevelItemCount()):
+            look(self.contents.topLevelItem(i))
+        if words:
+            self.contents.expandAll()
+
     def open_entry(self, item):
-        self.go(*self.entries[self.contents.row(item)][1:3])
+        self.go(*self.entries[item.data(0, Qt.ItemDataRole.UserRole)][1:3])
 
     def zoom(self, steps):
-        self.change_text("reader_size", min(max(self.size_ + 2 * steps, self.SMALLEST), self.LARGEST))
+        self.change_text(reader_size=min(max(self.size_ + 2 * steps, self.SMALLEST), self.LARGEST))
 
-    def text_controls(self):
-        """Serif or sans, the font and the line spacing."""
+    def build_panel(self):
+        """How the text looks. Lies over the page, so that opening it does not move the text."""
         self.page.ensurePolished()
         self.theme_font = self.page.font().family()
-        self.kinds = []
-        kinds = QHBoxLayout()
-        kinds.setSpacing(0)
-        for name, (family, *_), style in ((tr("Patkové písmo"), SERIF, "left"), (tr("Bezpatkové písmo"), SANS, "right")):
-            button = QPushButton("Aa", objectName=style, checkable=True, autoDefault=False, accessibleName=name,
-                                 toolTip=f"{name} ({family})")
-            button.setStyleSheet(f'QPushButton {{ font-family: "{family}"; font-size: 15px; min-height: 20px; }}')
-            button.clicked.connect(lambda _=False, family=family: self.change_text("reader_font", family))
+        sheet = QWidget(objectName="sheet")
+        column = QVBoxLayout(sheet)
+        column.setContentsMargins(16, 14, 16, 14)
+        column.setSpacing(8)
+        heading = label(tr("Nastavení čtení"))
+        heading.setObjectName("group")
+        column.addWidget(heading)
+
+        column.addSpacing(8)
+        column.addWidget(label(tr("Barva stránky"), muted=True))
+        self.swatches, row = {}, QHBoxLayout()
+        row.setSpacing(6)
+        for key, (name, palette) in PAGES.items():
+            button = self.swatches[key] = QToolButton(objectName="swatch", checkable=True, text=tr(name))
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setIcon(self.swatch(palette))
+            button.setIconSize(QSize(26, 26))
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.clicked.connect(lambda _=False, key=key: self.change_text(reader_page=key))
+            row.addWidget(button)
+        column.addLayout(row)
+
+        self.sliders = {}
+        self.smaller, self.larger = QPushButton("A"), QPushButton("A")
+        for button, name, keys, size, step in ((self.smaller, tr("Zmenšit písmo"), "Ctrl+-", 12, -1),
+                                               (self.larger, tr("Zvětšit písmo"), "Ctrl++", 18, 1)):
+            button.setAccessibleName(name)
+            button.setToolTip(f"{name} ({keys})")
+            button.setStyleSheet(f"font-size: {size}px; padding: 0;")
+            button.setFixedSize(34, 30)
+            button.clicked.connect(lambda _=False, step=step: self.zoom(step))
+        for key, name, values, before, after in (
+                ("reader_size", tr("Velikost písma"), range(self.SMALLEST, self.LARGEST + 1, 2), self.smaller, self.larger),
+                ("reader_spacing", tr("Řádkování"), self.SPACINGS, None, None),
+                ("reader_width", tr("Šířka textu"), self.WIDTHS, None, None)):
+            slider = QSlider(Qt.Orientation.Horizontal, maximum=len(values) - 1, pageStep=1, accessibleName=name)
+            slider.valueChanged.connect(lambda at, key=key, values=values: self.change_text(**{key: values[at]}))
+            shown = label()
+            shown.setWordWrap(False)
+            self.sliders[key] = slider, values, shown
+            title, row = QHBoxLayout(), QHBoxLayout()
+            title.addWidget(label(name, muted=True), 1)
+            title.addWidget(shown)
+            for widget in filter(None, (before, slider, after)):
+                row.addWidget(widget, widget is slider)
+            column.addSpacing(8)
+            column.addLayout(title)
+            column.addLayout(row)
+
+        column.addSpacing(8)
+        column.addWidget(label(tr("Písmo"), muted=True))
+        self.kinds, row = [], QHBoxLayout()
+        row.setSpacing(0)
+        for name, (family, *_), style in ((tr("Patkové"), SERIF, "left"), (tr("Bezpatkové"), SANS, "right")):
+            button = QPushButton(name, objectName=style, checkable=True, toolTip=family)
+            button.setStyleSheet(f'QPushButton {{ font-family: "{family}"; font-size: 14px; min-height: 20px; }}')
+            button.clicked.connect(lambda _=False, family=family: self.change_text(reader_font=family))
             self.kinds.append(button)
-            kinds.addWidget(button)
-        self.fonts = QComboBox(accessibleName=tr("Písmo"), toolTip=tr("Písmo"))
+            row.addWidget(button, 1)
+        column.addLayout(row)
+        self.fonts = QComboBox(accessibleName=tr("Písmo"))
         self.fonts.setItemDelegate(FontDelegate(self.fonts))
         self.fonts.addItem(tr("Písmo vydavatele"), PUBLISHER)
         self.fonts.insertSeparator(1)
@@ -979,44 +1170,124 @@ class Reader(QDialog):
                 self.fonts.addItem(family, family)
         self.fonts.setStyleSheet("QComboBox { combobox-popup: 0; }")  # a scrolling list, not all fonts at once
         self.fonts.setMaxVisibleItems(15)
-        self.fonts.setFixedWidth(150)
-        self.fonts.view().setMinimumWidth(260)
-        self.fonts.currentIndexChanged.connect(lambda: self.change_text("reader_font", self.fonts.currentData()))
-        self.spacings = QComboBox(accessibleName=tr("Řádkování"), toolTip=tr("Řádkování"))
-        for value in self.SPACINGS:
-            self.spacings.addItem(icon("lines"), f"{value:g}".replace(".", QLocale().decimalPoint()), value)
-        self.spacings.setItemDelegate(QStyledItemDelegate(self.spacings))  # the same look as the list of fonts
-        self.spacings.setFixedWidth(92)
-        self.spacings.currentIndexChanged.connect(lambda: self.change_text("reader_spacing", self.spacings.currentData()))
-        return kinds
+        self.fonts.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.fonts.currentIndexChanged.connect(lambda: self.change_text(reader_font=self.fonts.currentData()))
+        column.addWidget(self.fonts)
 
-    def change_text(self, key, value):
+        column.addSpacing(8)
+        self.normalize = QCheckBox(tr("Normalizovat"))
+        self.normalize.clicked.connect(lambda on: self.change_text(reader_normalize=on))
+        column.addWidget(self.normalize)
+        note = label(tr("Opraví nadpisy a velikost textu v knihách se špatným formátováním."), muted=True)
+        self.normalize.setAccessibleDescription(note.text())
+        column.addWidget(note)
+
+        column.addSpacing(12)
+        reset, close = QPushButton(tr("Výchozí nastavení"), objectName="link"), QPushButton(tr("Hotovo"), objectName="primary")
+        reset.clicked.connect(lambda: self.change_text(reader_page=None, reader_size=self.SIZE, reader_spacing=self.SPACING,
+                                                       reader_width=Page.LINE, reader_font=None, reader_normalize=True))
+        close.clicked.connect(lambda: self.show_panel.setChecked(False))
+        row = QHBoxLayout()
+        row.addWidget(reset)
+        row.addStretch()
+        row.addWidget(close)
+        column.addLayout(row)
+        for button in sheet.findChildren(QPushButton):
+            button.setAutoDefault(False)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.panel = QScrollArea(self.reading, objectName="panel", widgetResizable=True)  # scrolls in a low window
+        self.panel.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.panel.setWidget(sheet)
+        self.panel.hide()
+
+    @staticmethod
+    def swatch(palette):
+        """A bit of the page with its text."""
+        picture = QPixmap(52, 52)
+        picture.setDevicePixelRatio(2)
+        picture.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(picture)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QColor(palette["blank"]))
+        painter.setBrush(QColor(palette["page"]))
+        painter.drawRoundedRect(QRectF(0.5, 0.5, 25, 25), 5, 5)
+        painter.setPen(QColor(palette["text"]))
+        painter.setFont(QFont(SERIF[0], 10))
+        painter.drawText(QRectF(0, 0, 26, 26), Qt.AlignmentFlag.AlignCenter, "a")
+        painter.end()
+        return QIcon(picture)
+
+    def open_panel(self, on):
+        self.panel.setVisible(on)
+        if on:
+            self.show_contents.setChecked(False)  # they would lie over each other
+            self.place_panel()
+            self.panel.raise_()
+            next(b for b in self.swatches.values() if b.isChecked()).setFocus()
+        else:
+            self.page.setFocus()
+
+    def place_panel(self):
+        top = self.top.sizeHint().height()
+        height = self.panel.widget().sizeHint().height() + 2 * self.panel.frameWidth() + 10
+        self.panel.setGeometry(8, top, 330, min(height, self.reading.height() - top - 8))
+
+    def recolor(self, load=True):
+        """The colours of the application, unless the reader has its own."""
+        own = PAGES.get(self.settings.get("reader_page"))
+        self.look = dict(own[1] if own else colors)
+        sheet = STYLE % {**self.look, "assets": ASSETS} if own else ""
+        if sheet != self.styleSheet():
+            self.setStyleSheet(sheet)
+        for button, name in ((self.show_contents, "list"), (self.close_contents, "close"), (self.back, "left"), (self.forward, "right")):
+            button.setIcon(icon(name, palette=self.look))
+        for key, button in self.swatches.items():
+            button.setChecked(PAGES[key][1] is own[1] if own else PAGES[key][1]["page"] == colors["page"])
+        if load:
+            self.keep_line(self.load)  # links have their colour in the text
+
+    def keep_line(self, action):
+        """Do something that moves the text and come back to the same line."""
         bar = self.page.verticalScrollBar()
         top = self.page.cursorForPosition(QPoint(0, 0)).position() if bar.value() else 0
-        self.settings.set(key, value)
-        self.show_text()
-        if key == "reader_font":
-            self.load()
-        if top:  # keep the same line there
+        action()
+        if top:
             cursor = QTextCursor(self.page.document())
             cursor.setPosition(top)
             bar.setValue(bar.value() + self.page.cursorRect(cursor).top())
+
+    def change_text(self, **values):
+        def change():
+            for key, value in values.items():
+                self.settings.set(key, value)
+            if "reader_page" in values:
+                self.recolor(load=False)
+            self.show_text()
+            if values.keys() & {"reader_font", "reader_page", "reader_normalize"}:
+                self.load()
+        self.keep_line(change)
 
     def show_text(self):
         self.size_ = size = self.settings.get("reader_size", self.SIZE)
         font = self.settings.get("reader_font")  # none: the one from the theme
         family = f'font-family: "{font}";' if font and font != PUBLISHER else ""
         self.page.setStyleSheet(f"QTextBrowser {{ font-size: {size}px; {family} }}")
+        self.page.letters = self.settings.get("reader_width", Page.LINE)
         self.page.fit()
         spacing = self.settings.get("reader_spacing", self.SPACING)
         self.spacing = spacing if spacing in self.SPACINGS else self.SPACING
         self.space_lines()
-        with QSignalBlocker(self.spacings):
-            self.spacings.setCurrentIndex(self.SPACINGS.index(self.spacing))
+        for value, (slider, values, shown) in zip((size, self.spacing, self.page.letters), self.sliders.values()):
+            text = f"{value:g}".replace(".", QLocale().decimalPoint())
+            shown.setText(text)
+            slider.setAccessibleDescription(text)
+            with QSignalBlocker(slider):
+                slider.setValue(min(range(len(values)), key=lambda at: abs(values[at] - value)))
         for families, button in zip((SERIF, SANS), self.kinds):
             button.setChecked((font or self.theme_font) in families)
         with QSignalBlocker(self.fonts):
             self.fonts.setCurrentIndex(self.fonts.findData(font or self.theme_font))
+        self.normalize.setChecked(self.settings.get("reader_normalize", True))
         self.smaller.setEnabled(size > self.SMALLEST)
         self.larger.setEnabled(size < self.LARGEST)
 
@@ -1055,7 +1326,39 @@ class Reader(QDialog):
         for caption in self.captions:  # small print, a step closer than the text
             font = caption.charFormat().font()
             space(caption, font, closer * QFontInfo(font).pixelSize())
+        for heading in self.headings:
+            font = heading.charFormat().font()
+            space(heading, font, self.HEADING * QFontInfo(font).pixelSize())
         cursor.endEditBlock()
+
+    def find_headings(self):
+        """Paragraphs with mostly big text; many books do not mark their headings in any other way.
+        Justified, they would have holes between the words."""
+        document, sizes = self.page.document(), {}
+        block = document.begin()
+        while block.isValid():
+            parts, letters, big = block.begin(), 0, None  # big: letters and end of the longest piece
+            while not parts.atEnd():
+                part = parts.fragment()
+                style, length = part.charFormat(), len(part.text().strip())
+                key = (style.fontPointSize(), style.property(QTextFormat.Property.FontPixelSize.value),
+                       style.property(QTextFormat.Property.FontSizeAdjustment.value))
+                if key not in sizes:
+                    sizes[key] = QFontInfo(style.font()).pixelSize()
+                if sizes[key] >= 1.15 * self.size_ and not style.isImageFormat():
+                    letters += length
+                    if not big or length > big[0]:
+                        big = length, part.position() + part.length()
+                parts += 1
+            if big and letters * 2 > len(block.text().strip()):  # a big initial does not make a heading
+                cursor = QTextCursor(document)
+                cursor.setPosition(big[1])  # behind the last letter, to have its font
+                if block.blockFormat().alignment() & Qt.AlignmentFlag.AlignJustify:
+                    left = QTextBlockFormat()
+                    left.setAlignment(Qt.AlignmentFlag.AlignLeft)
+                    cursor.mergeBlockFormat(left)
+                self.headings.append(cursor)
+            block = block.next()
 
     def place_pictures(self):
         """Centre pictures that stand alone, or they would move with the edge of the column when it gets wider.
@@ -1161,18 +1464,21 @@ class Reader(QDialog):
 
     def load(self):
         own, chapter = self.settings.get("reader_font") != PUBLISHER, self.page.chapter
-        rules = f"a {{ color: {colors['accent']}; }}\nimg {{ max-width: 100%; }}\n"
+        normalize = self.settings.get("reader_normalize", True)
+        rules = f"a {{ color: {self.look['accent']}; }}\nimg {{ max-width: 100%; }}\n"
         try:
-            text = self.book.html(chapter)
+            text = self.book.html(chapter, normalize)
             if not own:
                 rules += self.publisher_rules(chapter)
         except Exception as error:
             text = "<p>" + html.escape(tr("Tuto část knihy nelze zobrazit: {}").format(explain(error))) + "</p>"
         self.page.document().setDefaultStyleSheet(rules)
-        self.captions = []
+        self.captions, self.headings = [], []
         self.page.setHtml(without_colors(text, fonts=own))
         if "<img" in text.lower():
             self.place_pictures()
+        if normalize:
+            self.find_headings()
         self.space_lines()
 
     def publisher_rules(self, chapter):
@@ -1208,16 +1514,16 @@ class Reader(QDialog):
         self.place = None
         self.page.chapter = chapter
         self.load()
-        self.position.setText(f"{chapter + 1} / {len(self.book.chapters)}")
+        self.position.setText(tr("Část {} z {}").format(chapter + 1, len(self.book.chapters)))
         self.back.setEnabled(chapter > 0)
         last = chapter + 1 == len(self.book.chapters)
-        self.forward.setText(tr("Dočteno") if last and self.entry else tr("Další →"))
-        self.forward.setEnabled(not last or bool(self.entry))
+        self.forward.setEnabled(not last)
+        self.done_reading.setVisible(last and bool(self.entry))
         if anchor:
             self.page.scrollToAnchor(anchor)
         current = [i for i, entry in enumerate(self.entries) if entry[1] <= chapter]
         if current:
-            self.contents.setCurrentRow(next((i for i in current if self.entries[i][1:3] == (chapter, anchor)), current[-1]))
+            self.contents.setCurrentItem(self.items[next((i for i in current if self.entries[i][1:3] == (chapter, anchor)), current[-1])])
         self.remember()
         self.page.setFocus()
 
@@ -1935,6 +2241,8 @@ class Window(QMainWindow):
         """theme: one that is only being tried out in the settings."""
         self.theme = theme or self.catalog.get("theme", "system")
         apply_theme(self.theme, self.folder)
+        for reader in self.readers:
+            reader.recolor()
         for button, name in ((self.as_grid, "grid"), (self.as_list, "list"), (self.gear, "gear"), (self.more, "menu")):
             button.setIcon(icon(name))
         self.grid.customize(self.catalog.get("picture"), self.catalog.get("background"), self.catalog.get("text"))

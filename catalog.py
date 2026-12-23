@@ -1,4 +1,5 @@
 """Library data, scanning and ebook formats. No windows here; see app.py for the UI."""
+import collections
 import concurrent.futures
 import csv
 import datetime
@@ -261,8 +262,9 @@ class Epub:
                     return entries
         return [(tr("Část {}").format(i + 1), i, "", 0) for i in range(len(self.chapters))]
 
-    def html(self, index):
-        return body_html(self.text(index))
+    def html(self, index, normalize=False):
+        text = body_html(self.text(index))
+        return without_blank_note(text) if normalize else text
 
     def text(self, index):
         data = zip_read(self.zip, self.chapters[index], 8 * MB)
@@ -491,14 +493,20 @@ class Mobi:
         self.chapters = [p for p in parts if re.search(r"(?i)<img\b", p) or plain_text(p)]
         if not self.chapters:
             raise ValueError(QT_TR_NOOP("v knize není žádný čitelný text"))
+        self.normal = usual_size(self.chapters)
 
     def contents(self):
         """MOBI has no reliable list of chapters, so take the first line of each part."""
-        lines = ((plain_text(chapter) or tr("Obrázek")).split("\n")[0] for chapter in self.chapters)
-        return [(line if len(line) <= 60 else line[:59] + "…", i, "", 0) for i, line in enumerate(lines)]
+        entries = []
+        for i, chapter in enumerate(self.chapters):
+            text = plain_text(chapter)
+            line = BLANK_PAGE.sub("", text or tr("Obrázek")).split("\n")[0]
+            if line:  # else a blank page and nothing more
+                entries.append((line if len(line) <= 60 else line[:59] + "…", i, "", 0))
+        return entries
 
-    def html(self, index):
-        return self.chapters[index]
+    def html(self, index, normalize=False):
+        return without_blank_note(self.normal[index]) if normalize else self.chapters[index]
 
     def font_rules(self, index):
         return {}, []
@@ -516,6 +524,42 @@ class Mobi:
             return None
         anchor = f'<a name="{url[1:]}">'
         return next(((i, url[1:]) for i, chapter in enumerate(self.chapters) if anchor in chapter), None)
+
+
+# Books made from a PDF have it at the start of a part, often with the name of the chapter right behind it.
+BLANK_PAGE = re.compile(r"(?i)^(?:\s*this page (?:is |was )?intentionally left blank\b[\s.]*)+")
+
+
+def without_blank_note(text):
+    return re.sub(r"(?i)(>\s*)this page (?:is |was )?intentionally left blank\b[\s.]*", r"\1", text)
+
+
+def usual_size(chapters):
+    """Many books have all their text in <font size="-1"> or the like. Make the size that most of the text has
+    the normal one, so that the reader decides how big it is; headings and small print keep theirs."""
+    def step(tag):
+        size = re.search(r"""(?i)\bsize\s*=\s*["']?\s*([+-]?)(\d)""", tag)
+        return size and (int(size[1] + size[2]) if size[1] else int(size[2]) - 3)
+
+    letters = collections.Counter()
+    for chapter in chapters:
+        open_tags = [0]
+        for tag, end, text in re.findall(r"(?i)(<(/?)font\b[^>]*>)|<[^>]*>|([^<]+)", chapter):
+            if text:
+                letters[open_tags[-1]] += len(text.strip())
+            elif end:
+                del open_tags[max(1, len(open_tags) - 1):]  # a stray end tag must not take the first one
+            elif tag:
+                size = step(tag)
+                open_tags.append(open_tags[-1] if size is None else size)
+    usual, count = letters.most_common(1)[0] if letters else (0, 0)
+    if not usual or count * 2 <= letters.total():
+        return chapters
+    between = range(min(usual, 1), max(usual, -1) + 1)
+
+    def normal(tag):
+        return re.sub(r"""(?i)\bsize\s*=\s*["']?\s*[+-]?\d+["']?""", 'size="3"', tag[0]) if step(tag[0]) in between else tag[0]
+    return [re.sub(r"(?i)<font\b[^>]*>", normal, chapter) for chapter in chapters]
 
 
 def strip_trailing(data, flags):

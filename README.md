@@ -33,12 +33,12 @@ V Nastavení je světlý, tmavý nebo podle Windows. Vlastní téma je [styl Qt]
 
 Obálka se bere ze souboru `cover.jpg` nebo `cover.png` ve složce knihy, jinak přímo z knihy. Když je ve složce víc různých knih, soubor se nepoužije.
 
-Písmo ve čtečce zvětšíte tlačítky A− a A+, klávesami `Ctrl` `+` a `Ctrl` `−` nebo kolečkem myši s `Ctrl`. `Ctrl` `0` vrátí výchozí velikost. Text drží sloupec o pohodlné šířce, i když okno roztáhnete. Vedle nich vyberete patkové nebo bezpatkové písmo, konkrétní písmo a řádkování. Volba „Písmo vydavatele“ použije písma, která si nese sama kniha. Přibalená písma Literata, Vollkorn a Source Sans 3 mají licenci OFL, viz složka `fonts`.
+Tlačítko **Aa** ve čtečce otevře nastavení čtení: barvu stránky (světlá, sépiová, šalvějová, tmavá), velikost písma, řádkování, šířku textu a písmo. Volba **Normalizovat** opravuje knihy se špatným formátováním: nadpisy nezarovnává do bloku a dá jim menší řádkování, celkově zmenšenému nebo zvětšenému textu MOBI vrátí běžnou velikost a schová větu „This page intentionally left blank“. Soubor knihy se nemění. Dokud barvu stránky nevyberete, řídí se vzhledem aplikace. Velikost písma mění i `Ctrl` `+` a `Ctrl` `−` nebo kolečko myši s `Ctrl`, `Ctrl` `0` vrátí výchozí. Volba „Písmo vydavatele“ použije písma, která si nese sama kniha. Přibalená písma Literata, Vollkorn a Source Sans 3 mají licenci OFL, viz složka `fonts`.
 
 ## Čtení a úpravy
 
-- Čtečka si u každé knihy pamatuje, kde jste skončili, a tlačítko pak nabídne „Pokračovat“. U rozečtené knihy ukazuje proužek, kolik máte přečteno. Obsah knihy otevřete tlačítkem **Obsah**.
-- Na konci knihy je místo „Další“ tlačítko „Dočteno“. Označí knihu jako přečtenou, nabídne hodnocení a příště ji otevře od začátku.
+- Čtečka si u každé knihy pamatuje, kde jste skončili, a tlačítko pak nabídne „Pokračovat“. U rozečtené knihy ukazuje proužek, kolik máte přečteno. Obsah knihy otevřete tlačítkem vlevo nahoře.
+- Šipky po stranách textu přecházejí mezi částmi knihy. Na konci knihy je dole tlačítko „Dočteno“. Označí knihu jako přečtenou, nabídne hodnocení a příště ji otevře od začátku.
 - Pravým tlačítkem na knize ji rovnou otevřete nebo změníte stav a hodnocení. Více knih vyberete s `Ctrl` nebo `Shift`.
 - Všechny zkratky najdete v nabídce **☰ → Klávesové zkratky**.
 
