@@ -1,5 +1,6 @@
 """The window. All data work lives in catalog.py."""
 import bisect
+import contextlib
 import ctypes
 import datetime
 import functools
@@ -300,6 +301,18 @@ def show_painted(window):
     cloak(True)
     window.show()
     reveal()
+
+
+@contextlib.contextmanager
+def waiting(length):
+    """The hourglass while a section with this many characters is made ready; a short one takes no time."""
+    if length > 100_000:
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        yield
+    finally:
+        if length > 100_000:
+            QApplication.restoreOverrideCursor()
 
 
 def folded(text):
@@ -772,9 +785,18 @@ class Page(QTextBrowser):
     def __init__(self, **options):
         super().__init__(**options)
         self.later = QTimer(self, singleShot=True, interval=150)  # the window is still changing its size
-        self.later.timeout.connect(lambda: self.pages or self.scroll_to(self.mark))
+        self.later.timeout.connect(self.settle)
         self.verticalScrollBar().rangeChanged.connect(lambda: self.pages and self.show_page(self.index, self.mark))
         self.verticalScrollBar().valueChanged.connect(self.keep_page)
+
+    def settle(self):
+        with waiting(self.document().characterCount()):
+            self.pages or self.scroll_to(self.mark)
+
+    def showEvent(self, event):
+        place = self.verticalScrollBar().value()
+        super().showEvent(event)
+        self.verticalScrollBar().setValue(place)  # Qt goes to the cursor, which stands at the foot of a cover
 
     def resizeEvent(self, event):
         self.pages = None
@@ -994,9 +1016,12 @@ class Page(QTextBrowser):
                 self.paginate()
             self.show_place(bar.value() + self.cursorRect(cursor).center().y(), position)
             return
-        y = bar.value() + self.cursorRect(cursor).top() - above
+        block, layout = cursor.block(), self.document().documentLayout()
+        y = layout.blockBoundingRect(block).top()  # first, because this makes Qt lay the block out
+        line = block.layout().lineForTextPosition(cursor.positionInBlock())  # the cursor itself stands at the foot of a picture
+        y = int(y + (line.y() if line.isValid() else 0)) - above
         if y > bar.maximum():  # Qt lays out a long text bit by bit and the bar still ends where it got
-            bar.setMaximum(int(self.document().documentLayout().documentSize().height()) - self.viewport().height())
+            bar.setMaximum(int(layout.documentSize().height()) - self.viewport().height())
         bar.setValue(y)
 
     def wheelEvent(self, event):
@@ -1279,6 +1304,10 @@ class Page(QTextBrowser):
         for first, last, picture, alone in reversed(found):  # from the end, so that the positions stay true
             image = document.resource(QTextDocument.ResourceType.ImageResource.value, QUrl(picture.name()))
             width, height = (image.width(), image.height()) if isinstance(image, QImage) else (0, 0)
+            sizes = QTextFormat.Property.ImageWidth.value, QTextFormat.Property.ImageHeight.value
+            shares = [size for size in sizes if picture.doubleProperty(size) < 0]  # Qt cannot read percents, load takes care of the width
+            for size in shares:
+                picture.clearProperty(size)
             given = picture.width() or (picture.height() * width / height if height else 0)
             exact = is_exact(picture.maximumWidth())
             if width and (given or exact):
@@ -1289,7 +1318,7 @@ class Page(QTextBrowser):
                 picture.clearProperty(QTextFormat.Property.ImageHeight.value)
             elif not width and picture.width() and not picture.height():
                 picture.setHeight(16)  # the file is missing and Qt would make the place for it endlessly high
-            if given or exact:
+            if given or exact or shares:
                 cursor = QTextCursor(document)
                 cursor.setPosition(first)
                 cursor.setPosition(last, QTextCursor.MoveMode.KeepAnchor)
@@ -1300,7 +1329,16 @@ class Page(QTextBrowser):
                 middle.setTextIndent(0)
                 middle.setLeftMargin(0)  # else a picture as wide as the column would stick out of it
                 middle.setRightMargin(0)
-                QTextCursor(document.findBlock(first)).mergeBlockFormat(middle)
+                block = document.findBlock(first)
+                QTextCursor(block).mergeBlockFormat(middle)
+                before, after = block.text()[:first - block.position()], block.text()[last - block.position():]
+                # Hard spaces at the ends of its line would push it off the middle.
+                for blank, start in ((re.match(r"[ \xa0]+(?=\u2028|$)", after), last), (re.search(r"(?<![^\u2028])[ \xa0]+$", before), block.position())):
+                    if blank:
+                        cursor = QTextCursor(document)
+                        cursor.setPosition(start + blank.start())
+                        cursor.setPosition(start + blank.end(), QTextCursor.MoveMode.KeepAnchor)
+                        cursor.removeSelectedText()
             elif min(width, height) * min(1, picture.maximumWidth().value(self.column()) / max(1, width)) >= self.BIG_PICTURE:
                 self.own_line(first, last)
 
@@ -2292,7 +2330,8 @@ class Reader(QDialog):
                 self.page.typeset("", True, False)
             self.show_text()
             self.load() if reload else self.page.space_lines()
-        self.keep_line(change)
+        with waiting(self.sizes[self.page.chapter]):
+            self.keep_line(change)
 
     def show_text(self):
         self.page.size_ = size = self.settings.get("reader_size", self.SIZE)
@@ -2353,6 +2392,8 @@ class Reader(QDialog):
                 text = re.sub(r"(?i)<hr\b[^<>]*>", "<hr>", text)
             text = re.sub(r"(?i)<hr\b(?![^<>]*\swidth\s*=)", '<hr width="25%"', text)  # short, in the middle
             text = self.picture_sizes(text)
+            for share in set(re.findall(r"""(?i)<img\b[^<>]*?\swidth\s*=\s*["']?(\d+\.?\d*%)""", text)):
+                rules += f'img[width="{share}"] {{ max-width: {width_limit("width: " + share, self.page.size_, self.page.column())[1]}; }}\n'
             rules += self.picture_rules(found)
             for name in {n for names in re.findall(r"""(?i)\bclass\s*=\s*["']([^"'<>]*)""", text) for n in names.split()}:
                 if catalog.CAPTION.search(name) and re.fullmatch(r"[\w-]+", name):
@@ -2444,15 +2485,16 @@ class Reader(QDialog):
             return
         self.place = None
         self.page.chapter = chapter
-        self.load()
-        self.page.mark = 0
-        self.show_position()
-        self.done_reading.setVisible(chapter + 1 == len(self.book.chapters) and bool(self.entry))
-        if anchor:
-            self.page.show_anchor(anchor)
-        elif self.page.paged and self.isVisible():
-            self.page.paginate()
-            self.page.show_page(len(self.page.pages) - 1 if end else 0)
+        with waiting(self.sizes[chapter]):
+            self.load()
+            self.page.mark = 0
+            self.show_position()
+            self.done_reading.setVisible(chapter + 1 == len(self.book.chapters) and bool(self.entry))
+            if anchor:
+                self.page.show_anchor(anchor)
+            elif self.page.paged and self.isVisible():
+                self.page.paginate()
+                self.page.show_page(len(self.page.pages) - 1 if end else 0)
         current = [i for i, entry in enumerate(self.entries) if entry[1] <= chapter]
         if current:
             self.contents.setCurrentItem(self.items[next((i for i in current if self.entries[i][1:3] == (chapter, anchor)), current[-1])])

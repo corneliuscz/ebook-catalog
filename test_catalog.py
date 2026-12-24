@@ -1256,7 +1256,9 @@ class Windows(Base):
                  '<div class="most"><img src="p.png"/></div>': 200, '<div id="box"><img src="p.png"/></div>': 200,
                  '<div class="em"><img src="p.png"/></div>': 360, '<p><img src="p.png" style="width: 70%"/></p>': 0.7,
                  '<p><img src="p.png" width="525" height="262"/></p>': 1, '<p><img src="p.png" width="300"/></p>': 300,
-                 '<p><img src="p.png" height="50"/></p>': 100}
+                 '<p><img src="p.png" height="50"/></p>': 100,
+                 '<p><img src="p.png" height="100%"/></p>': 200, '<p>\xa0 <img src="p.png"/><span>\xa0 \xa0\xa0</span></p>': 200, '<p><img src="p.png" width="50%"/></p>': 0.5,
+                 '<p><img src="p.png" width="100%" height="100%"/></p>': 1, '<div class="part"><img src="p.png" width="30%"/></div>': 0.8}
         make_epub(self.lib / "a.epub", body=f"<style>{css}</style>" + "".join(cases), extra=[("O/p.png", picture(width=200, height=100))])
         reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
         reader.resize(1100, 800)
@@ -1276,6 +1278,37 @@ class Windows(Base):
                 self.assertAlmostEqual(width, wanted, delta=2, msg=body)
                 self.assertAlmostEqual(height, wanted / 2, delta=3, msg=body)
         reader.close()
+
+    def test_section_with_a_tall_picture_opens_at_its_top(self):
+        make_epub(self.lib / "a.epub", body='<p><img src="p.png" height="100%"/><br/>x</p><p>Text</p>', extra=[("O/p.png", picture(width=600, height=2000))])
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        reader.show()
+        qt.processEvents()
+        self.assertGreater(reader.page.verticalScrollBar().maximum(), 500)
+        self.assertEqual(reader.page.verticalScrollBar().value(), 0)
+        reader.page.verticalScrollBar().setValue(300)
+        reader.page.scroll_to(0)
+        self.assertLess(reader.page.verticalScrollBar().value(), 60)  # at most the margin
+        reader.close()
+
+    def test_hourglass_while_a_long_section_is_made_ready(self):
+        make_epub(self.lib / "a.epub", body="<p>text</p>")
+        reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        self.addCleanup(lambda: reader.done(0))
+        seen, load = [], reader.load
+
+        def watched():
+            seen.append(qt.overrideCursor() and qt.overrideCursor().shape())
+            load()
+        with mock.patch.object(reader, "load", watched):
+            for reader.sizes[0] in (100, 200_000):
+                reader.go(0)
+                reader.zoom(1)
+                self.assertIsNone(qt.overrideCursor())
+        self.assertEqual(seen, [None, None, Qt.CursorShape.WaitCursor, Qt.CursorShape.WaitCursor])
+        with self.assertRaises(ZeroDivisionError), app.waiting(200_000):
+            1 / 0
+        self.assertIsNone(qt.overrideCursor())  # not even an error leaves it there
 
     def test_credit_and_caption_under_a_picture(self):
         make_epub(self.lib / "a.epub", body="""<style>figure p.credit, figcaption { font-weight: bold }</style><p>Text.</p>
