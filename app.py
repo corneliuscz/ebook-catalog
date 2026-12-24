@@ -1423,7 +1423,7 @@ class Page(QTextBrowser):
 
 def without_colors(text, fonts=True):
     """Drop colours, and fonts too, set by the book; black text would vanish in the dark theme."""
-    declared = r"""(?i)(?<![\w-])(?:background-)?color\s*:[^;"'<>]*;?|(?<![\w-])background\s*:[^;"'<>]*;?|\b(?:bg)?color\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"""
+    declared = r"""(?i)(?<![\w-])(?:background-|border-(?:(?:top|right|bottom|left)-)?)?color\s*:[^;"'<>]*;?|(?<![\w-])background\s*:[^;"'<>]*;?|\b(?:bg)?color\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"""
     # A renamed property is ignored, which is safer than cutting out font names with quotes in them.
     fonts = fonts and r"(?i)\bfont-family(?=\s*:)|(?<=\s)face(?=\s*=)"
     text = re.sub(r"<[^<>]+>", lambda tag: re.sub(declared, "", tag[0]), text)
@@ -1881,7 +1881,7 @@ class Reader(QDialog):
         self.found = QTextBrowser(objectName="found", openLinks=False, accessibleName=tr("Nalezená místa"))
         self.found.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.found.document().setDocumentMargin(0)
-        self.found.anchorClicked.connect(lambda url: self.show_hit(int(url.toString())))
+        self.found.anchorClicked.connect(self.open_hit)
         self.delay = QTimer(self, singleShot=True, interval=300)  # the user is still writing
         self.delay.timeout.connect(self.seek)
         self.sought.textChanged.connect(lambda: self.delay.start())
@@ -1952,14 +1952,13 @@ class Reader(QDialog):
             first, last = match.span()
             found.append((chapter, number, text[max(0, first - 60):first], text[first:last], text[last:last + 90]))
         at = bisect.bisect_left(self.hits, found[0]) if found else 0  # the list keeps the order of the book
-        inserted_before = bool(found) and at < len(self.hits)
         self.hits[at:at] = found
         if self.hit is not None and at <= self.hit:
             self.hit += len(found)
         self.seen += 1
         if self.seen > len(self.book.chapters) or len(self.hits) == self.MOST:
             self.seeker.stop()
-        if not self.seeker.isActive() or inserted_before or time.monotonic() - self.shown > 0.3:
+        if not self.seeker.isActive() or time.monotonic() - self.shown > 0.3:
             self.list_hits()
             self.shown = time.monotonic()
 
@@ -1971,14 +1970,14 @@ class Reader(QDialog):
             whole = parts[2] if start else parts[0]
             return html.escape(whole if len(text) > 50 and whole else text)
         lines, before = [], None
-        for number, (chapter, _, left, words, right) in enumerate(self.hits):
+        for number, (chapter, match, left, words, right) in enumerate(self.hits):
             if chapter != before:
                 before = chapter
                 name = next((e[0] for e in self.entries if e[1] == chapter), None) or next(
                     (e[0] for e in reversed(self.entries) if e[1] < chapter), tr("Část {}").format(chapter + 1))
                 lines.append(f'<p style="margin: 10px 0 4px 0; color: {self.look["muted"]}"><b>{html.escape(name)}</b></p>')
             paper = f'; background-color: {self.look["selected"]}' if number == self.hit else ""
-            lines.append(f'<p style="margin: 0 0 8px 0{paper}"><a name="h{number}"></a><a href="{number}" style="color: {self.look["text"]}; '
+            lines.append(f'<p style="margin: 0 0 8px 0{paper}"><a name="h{number}"></a><a href="{chapter}-{match}" style="color: {self.look["text"]}; '
                          f'text-decoration: none">{cut(left, True)}<b>{html.escape(words)}</b>{cut(right, False)}</a></p>')
         bar, count = self.found.verticalScrollBar(), len(self.hits)
         place = bar.value()
@@ -2017,6 +2016,11 @@ class Reader(QDialog):
             self.simple = flat(text), [i for i, c in enumerate(text) if ord(c) > 0xFFFF]
         simple, wide = self.simple
         return simple, [match.span() for match in self.pattern.finditer(simple)] if self.pattern else [], wide
+
+    def open_hit(self, url):
+        """The link names the place in the book; its number in the list changes while the search goes on."""
+        place = tuple(map(int, url.toString().split("-")))
+        self.show_hit(next(i for i, hit in enumerate(self.hits) if hit[:2] == place))
 
     def show_hit(self, number):
         focus = self.focusWidget()

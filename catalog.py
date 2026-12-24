@@ -440,7 +440,7 @@ def is_box(found):
     paper = found.get("background-color") or found.get("background", "")
     if paper and not re.search(
             r"transparent|none|white|inherit|initial|unset|url|#fff\b|#ffffff|\(\s*255\s*,\s*255\s*,\s*255|^0"
-            r"|^\s*(?:rgba|hsla)\([^)]*,\s*(?:0(?:\.0+)?|\.0+)\s*\)(?:\s|$)", paper):
+            r"|^(?:rgb|hsl)a?\((?:(?:[^,)]*,){3}|[^/)]*/)\s*(?:0(?:\.0*)?|\.0+)%?\s*\)|#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)\b", paper):
         return True
     line = re.sub(r"\([^)]*\)", "", " ".join(found.get(name, "") for name in ("border", "border-style", "border-width")))
     return bool(re.search(r"solid|dotted|dashed|double|groove|ridge|inset|outset", line)

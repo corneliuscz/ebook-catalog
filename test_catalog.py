@@ -1481,13 +1481,17 @@ class Windows(Base):
             self.assertEqual((text.count("<table"), text.count("</table>")), (1, 1) if "<table" in text else (0, 0))
             return "<table" in text
         for css in ("border: 1px solid black", "border: solid #000", "border: .5pt dotted rgb(0, 0, 0)", "background: #eee",
-                    "border-style: solid; border-width: 1px", "background-color: rgba(1, 2, 3, 0.2)"):
+                    "border-style: solid; border-width: 1px", "background-color: rgba(1, 2, 3, 0.2)",
+                    "background-color: rgb(0, 0, 0)", "background-color: rgb(0 0 0 / 5%)", "background-color: #000", "background-color: #e0e0e0",
+                    "background-color: #00000080"):
             self.assertTrue(boxed(css), css)
         for css in ("border: 0", "border: none", "border: 0 solid", "border-style: solid; border-width: 0", "border-top: 1px solid",
                     "border-style: solid; border-width: 0 0 0 2px", "background: white", "background: transparent",
                     "background-color: #ffffff", "background-color: rgba(0, 0, 0, 0)", "background-color: rgba(255, 255, 255, 0)",
                     "background-color: rgba(0, 0, 0, 0.0)", "background-color: rgba(0, 0, 0, .0)",
                     "background-color: hsla(120, 50%, 50%, 0)", "background: rgba(0, 0, 0, 0) no-repeat",
+                    "background-color: rgba(0, 0, 0, 0%)", "background-color: rgb(0 0 0 / 0)", "background-color: hsl(0 0% 0% / 0%)",
+                    "background-color: #00000000", "background-color: #0000",
                     "border-color: red", "border: 1px solid; display: none"):
             self.assertFalse(boxed(css), css)
         self.assertTrue(boxed("border: 1px solid", '<div class="b"><p>x</p><div class="b">y</div></div>'))  # one is enough
@@ -1650,7 +1654,7 @@ class Windows(Base):
         for key, shown, count in ((Qt.Key.Key_F3, (2, "ro\xadbot"), "2 z 3"), (Qt.Key.Key_F3, (2, "Robot"), "3 z 3"), (Qt.Key.Key_F3, (0, "robot"), "1 z 3")):
             QTest.keyClick(reader.page, key)
             self.assertEqual((current(), reader.count.text()), (shown, count))
-        reader.found.anchorClicked.emit(app.QUrl("2"))
+        reader.found.anchorClicked.emit(app.QUrl("2-1"))
         self.assertEqual(current(), (2, "Robot"))
         reader.zoom(1)  # the text is laid out again
         self.assertEqual(current(), (2, "Robot"))
@@ -1708,6 +1712,28 @@ class Windows(Base):
                 reader.sought.clear()
                 reader.seek()
         reader.close()
+
+    def test_click_on_a_found_place_while_the_search_goes_on(self):
+        make_epub(self.lib / "a.epub")
+        book = catalog.open_book(self.lib / "a.epub", "epub")
+        book.chapters *= 40
+        book.html = lambda index, normalize=True: f"<p>slovo {index}</p>" * 3
+        reader = app.Reader(None, "a", book, self.cat)
+        self.addCleanup(lambda: reader.done(0))
+        reader.sought.setText("slovo")
+        reader.seek()
+        reader.start = 38, 0  # the end of the book first, then its beginning
+        with mock.patch.object(app.time, "monotonic", return_value=reader.shown), mock.patch.object(
+                reader, "list_hits", wraps=reader.list_hits) as drawn:
+            reader.seek_on()
+            reader.list_hits()
+            link = app.re.search(r'href="([^"]+)"', reader.found.toHtml())[1]
+            drawn.reset_mock()
+            reader.seek_on()
+            reader.seek_on()  # goes in front of what is shown
+            drawn.assert_not_called()  # drawing after every section would make the search slow
+        reader.found.anchorClicked.emit(app.QUrl(link))
+        self.assertEqual((reader.hits[0][0], reader.hits[reader.hit][:2], reader.page.chapter), (0, (38, 0), 38))
 
     def test_slider_waits_for_the_mouse(self):
         make_epub(self.lib / "a.epub")
@@ -2130,10 +2156,8 @@ class Windows(Base):
     def test_reader_drops_book_colours_only(self):
         self.assertEqual(app.without_colors('<p style="color:#000; margin:1px">color: red <font color="black">x</font></p>'),
                          '<p style=" margin:1px">color: red <font >x</font></p>')
-        cleaned = app.without_colors('<div style="border-color: red; color: black">x</div>')
-        self.assertIn("border-color: red", cleaned)
-        self.assertNotIn("color: black", cleaned)
-        self.assertNotIn("border- ", cleaned)
+        self.assertEqual(app.without_colors('<td style="border-color: black; border-left-color:#000; color: black; margin:1px">x</td>'),
+                         '<td style="   margin:1px">x</td>')
 
     def test_reader_leave_stops_timers_and_removes_event_filter(self):
         make_epub(self.lib / "a.epub")
