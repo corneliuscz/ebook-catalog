@@ -16,7 +16,7 @@ If you move the app's folder later, run `setup.cmd` again. To remove the app, de
 1. Click **Choose book folder…** and pick the folder with your books. Its subfolders are included.
 2. Wait for the scan. The progress is shown at the bottom, and you can use the app meanwhile.
 
-The app follows the language of Windows if it can, and uses English otherwise. You can change it in **Settings → Language**. The change takes effect the next time you start the app.
+The app follows the language of Windows if it can, and uses English otherwise. You can change it in **Settings → Language**; the settings are in the menu at the top right. The change takes effect the next time you start the app.
 
 ## Supported formats
 
@@ -91,6 +91,7 @@ The **Aa** button opens the reading settings: page color, text size, line spacin
 | `Ctrl+F` | Search the library, or the text of an open book |
 | `F3`, `Shift+F3` | Next and previous match in the book |
 | `F5` | Rescan the library |
+| `Ctrl+,` | Settings |
 | `Enter` | Book details |
 | `Ctrl+Enter` | Read the book |
 | `Ctrl+A` | Select all books |

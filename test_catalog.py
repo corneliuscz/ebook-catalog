@@ -709,6 +709,23 @@ class Windows(Base):
         dialog.save()
         self.assertIsNone(window.catalog.get("background"))
 
+    def test_menu_opens_inside_the_window(self):
+        make_epub(self.lib / "a.epub")
+        window = self.window()
+        menu = window.more.menu()
+        QTimer.singleShot(0, lambda: (places.append((menu.geometry(), window.more.mapToGlobal(window.more.rect().bottomRight()))), menu.close()))
+        places = []
+        window.more.click()
+        self.wait(lambda: places)
+        shown, corner = places[0]
+        self.assertEqual(shown.right(), corner.x())
+        self.assertGreater(shown.top(), corner.y() - 5)  # below the button
+        with mock.patch.object(app, "run", return_value=False) as opened:
+            window.activateWindow()
+            qt.processEvents()
+            QTest.keyClick(window, Qt.Key.Key_Comma, Qt.KeyboardModifier.ControlModifier)
+            self.assertIsInstance(opened.call_args[0][0], app.Settings)
+
     def test_sort_menu_and_table_header(self):
         for title in "AB":
             make_epub(self.lib / f"{title}.epub", title=title)

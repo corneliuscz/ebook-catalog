@@ -31,7 +31,7 @@ Vlevo je strom složek pod knihovnou. Složka s jedinou knihou se v něm neuká�
 
 ## Vzhled
 
-V Nastavení je světlý, tmavý nebo podle Windows. Vlastní téma je [styl Qt](https://doc.qt.io/qt-6/stylesheet-reference.html) uložený jako `%APPDATA%\BookCatalog\themes\název.qss`. Má-li v názvu `dark`, použijí i karty a čtečka tmavé barvy.
+V Nastavení (nabídka vpravo nahoře nebo `Ctrl` `,`) je světlý, tmavý nebo podle Windows. Vlastní téma je [styl Qt](https://doc.qt.io/qt-6/stylesheet-reference.html) uložený jako `%APPDATA%\BookCatalog\themes\název.qss`. Má-li v názvu `dark`, použijí i karty a čtečka tmavé barvy.
 
 Obálka se bere ze souboru `cover.jpg` nebo `cover.png` ve složce knihy, jinak přímo z knihy. Když je ve složce víc různých knih, soubor se nepoužije.
 

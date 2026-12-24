@@ -57,6 +57,7 @@ NUMERIC = ("year", "size")
 SHORTCUTS = QT_TR_NOOP("""Knihovna
 Ctrl+F\tHledat
 F5\tNačíst knihovnu
+Ctrl+,\tNastavení
 Enter\tPodrobnosti knihy
 Ctrl+Enter\tČíst knihu
 Ctrl nebo Shift + klik\tVybrat více knih
@@ -656,6 +657,15 @@ class Table(QTableView):
         for name, width in (("Velikost", 1110), ("Kategorie", 1025)):
             self.setColumnHidden([c[0] for c in COLUMNS].index(name), self.viewport().width() < width)
         super().resizeEvent(event)
+
+
+class RightMenu(QMenu):
+    """A menu of a button at the right edge. It opens to the left, so that it stays inside the window."""
+    def showEvent(self, event):
+        super().showEvent(event)
+        button = self.parentWidget()
+        left = button.mapToGlobal(QPoint(button.width() - self.width(), 0)).x()
+        self.move(max(left, button.screen().availableGeometry().left()), self.y())
 
 
 def animations_enabled():
@@ -3089,7 +3099,7 @@ class Window(QMainWindow):
             switch.addWidget(button)
         self.as_list.toggled.connect(lambda: self.filter())
         self.more = more = icon_button("menu", tr("Nabídka"))
-        menu = QMenu(more)
+        menu = RightMenu(more)
         self.rescan = menu.addAction(tr("Načíst knihovnu"))
         self.rescan.setShortcut(QKeySequence("F5"))
         self.rescan.triggered.connect(lambda: self.scan())
@@ -3099,9 +3109,11 @@ class Window(QMainWindow):
         menu.addAction(tr("Export do JSON…")).triggered.connect(lambda: self.export("json"))
         menu.addSeparator()
         menu.addAction(tr("Klávesové zkratky")).triggered.connect(self.show_shortcuts)
+        settings = menu.addAction(tr("Nastavení…"))
+        settings.setShortcut(QKeySequence("Ctrl+,"))
+        settings.triggered.connect(self.settings)
+        self.addAction(settings)
         more.setMenu(menu)
-        self.gear = settings = icon_button("gear", tr("Nastavení"))
-        settings.clicked.connect(self.settings)
         bar = QHBoxLayout()
         bar.setContentsMargins(12, 10, 12, 10)
         bar.setSpacing(8)
@@ -3113,10 +3125,8 @@ class Window(QMainWindow):
         bar.addWidget(self.sort)
         bar.addLayout(switch)
         bar.addSpacing(12)
-        bar.addWidget(settings)
         bar.addWidget(more)
-        self.setTabOrder(self.as_list, settings)
-        self.setTabOrder(settings, more)
+        self.setTabOrder(self.as_list, more)
 
         self.folders, self.formats = QTreeWidget(accessibleName=tr("Kategorie")), QListWidget(accessibleName=tr("Formáty"))
         self.folders.setHeaderHidden(True)
@@ -3220,7 +3230,7 @@ class Window(QMainWindow):
         apply_theme(self.theme, self.folder)
         for reader in self.readers:
             reader.recolor()
-        for button, name in ((self.as_grid, "grid"), (self.as_list, "list"), (self.gear, "gear"), (self.more, "menu")):
+        for button, name in ((self.as_grid, "grid"), (self.as_list, "list"), (self.more, "menu")):
             button.setIcon(icon(name))
         self.grid.customize(self.catalog.get("picture"), self.catalog.get("background"), self.catalog.get("text"))
 

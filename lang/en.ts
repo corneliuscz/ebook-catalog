@@ -87,6 +87,7 @@
         <source>Knihovna
 Ctrl+F	Hledat
 F5	Načíst knihovnu
+Ctrl+,	Nastavení
 Enter	Podrobnosti knihy
 Ctrl+Enter	Číst knihu
 Ctrl nebo Shift + klik	Vybrat více knih
@@ -100,6 +101,7 @@ Ctrl++, Ctrl+−, Ctrl+0	Velikost písma</source>
         <translation>Library
 Ctrl+F	Search
 F5	Rescan library
+Ctrl+,	Settings
 Enter	Book details
 Ctrl+Enter	Read book
 Ctrl or Shift + click	Select more books
@@ -530,6 +532,10 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
     <message>
         <source>Nastavení</source>
         <translation>Settings</translation>
+    </message>
+    <message>
+        <source>Nastavení…</source>
+        <translation>Settings…</translation>
     </message>
     <message>
         <source>Knihovna</source>
