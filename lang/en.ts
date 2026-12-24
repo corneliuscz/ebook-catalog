@@ -882,6 +882,14 @@ Number: how many folder levels below the library are categories.</translation>
         <translation>a file inside the book is too large</translation>
     </message>
     <message>
+        <source>v knize chybí META-INF/container.xml</source>
+        <translation>META-INF/container.xml is missing in the book</translation>
+    </message>
+    <message>
+        <source>v knize chybí odkaz na obsah</source>
+        <translation>the reference to the content is missing in the book</translation>
+    </message>
+    <message>
         <source>v knize není žádný čitelný text</source>
         <translation>there is no readable text in the book</translation>
     </message>

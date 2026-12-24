@@ -177,8 +177,13 @@ class Epub:
         self.zip = zipfile.ZipFile(path)
         try:
             self.names = {n.lower(): n for n in self.zip.namelist()}
-            container = ET.fromstring(zip_read(self.zip, "META-INF/container.xml", MB))
-            self.opf = next(attr(e, "full-path") for e in container.iter() if local(e) == "rootfile")
+            container_name = self.names.get("meta-inf/container.xml")
+            if not container_name:
+                raise ValueError(QT_TR_NOOP("v knize chybí META-INF/container.xml"))
+            container = ET.fromstring(zip_read(self.zip, container_name, MB))
+            self.opf = next((attr(e, "full-path") for e in container.iter() if local(e) == "rootfile"), None)
+            if not self.opf:
+                raise ValueError(QT_TR_NOOP("v knize chybí odkaz na obsah"))
             self.package = ET.fromstring(zip_read(self.zip, self.opf, 16 * MB))
             self.items = [e for e in self.package.iter() if local(e) == "item"]
         except BaseException:
@@ -433,7 +438,9 @@ END_BOX = "</td></tr></table>"
 def is_box(found):
     """Whether the book draws a line all round an element or gives it a background."""
     paper = found.get("background-color") or found.get("background", "")
-    if paper and not re.search(r"transparent|none|white|inherit|initial|unset|url|#fff\b|#ffffff|\(\s*255\s*,\s*255\s*,\s*255|^0", paper):
+    if paper and not re.search(
+            r"transparent|none|white|inherit|initial|unset|url|#fff\b|#ffffff|\(\s*255\s*,\s*255\s*,\s*255|^0"
+            r"|^\s*(?:rgba|hsla)\([^)]*,\s*(?:0(?:\.0+)?|\.0+)\s*\)(?:\s|$)", paper):
         return True
     line = re.sub(r"\([^)]*\)", "", " ".join(found.get(name, "") for name in ("border", "border-style", "border-width")))
     return bool(re.search(r"solid|dotted|dashed|double|groove|ridge|inset|outset", line)
@@ -675,7 +682,7 @@ def styled(text, rules, size, wanted=STYLES, width=600):
     """The text of a chapter with the wanted styles of the book written into its elements for Qt, without hidden parts.
     size of the text and width of the column are in pixels. Colours and borders of the book are left out."""
     index = css_index(rules, wanted)
-    if not index and "style" not in text:
+    if not index and "style" not in text.lower():
         return text
     parts = [part for found in index.values() for rule in found for part in rule[0][::2]]
     classes, names = {c for part in parts for c in part[1]}, {part[2] for part in parts}
@@ -717,11 +724,16 @@ def styled(text, rules, size, wanted=STYLES, width=600):
         kind = "body" if tag == "div" and "x-body" in kinds else tag
         parent, before = stack[-1][0], stack[-1][3] if siblings else None
         key = (parent, before, kind, frozenset(classes.intersection(kinds)), given.get("id") if given.get("id") in names else "",
-               given.get("style", ""), given.get("align", "") if tag in ALIGNED else "")
+               given.get("style", ""), given.get("align", "") if tag in ALIGNED else "", given.get("width", "") if tag == "img" else "")
         element = known.get(key)
         if not element:
             element = known[key] = Element(parent, before and Element(parent, None, *before), *key[2:5])
             winners = {"text-align": ((-1,), key[6].lower())} if key[6] else {}
+            if key[7]:
+                html_width = key[7].strip().lower()
+                if re.fullmatch(r"\d+(?:\.\d+)?", html_width):
+                    html_width += "px"
+                winners["width"] = ((-1,), html_width)
             matching = [r for name in ("*", kind, "#" + key[4], *("." + c for c in key[3])) for r in index.get(name, ())]
             work += len(matching) * len(stack)
             if work > 300_000:
@@ -1057,7 +1069,7 @@ class Mobi:
         return [len(chapter) for chapter in self.chapters]
 
     def resource(self, index, url):
-        number = int(url) if url.isdigit() else 0
+        number = int(url) if url.isascii() and url.isdigit() else 0
         record = (self.first_image or 0) + number - 1
         return self.record(record) if number and self.first_image and record < len(self.offsets) - 1 else None
 
@@ -1390,10 +1402,14 @@ def set_aside(database, target):
 
 
 def healthy(path):
-    connection = sqlite3.connect(path)
+    connection = sqlite3.connect(path, timeout=10)
     try:
         connection.execute("select 1 from books limit 1")  # an empty file passes the check below
         return connection.execute("pragma quick_check").fetchone()[0] == "ok"
+    except sqlite3.OperationalError as error:
+        if any(word in str(error).lower() for word in ("locked", "busy")):
+            raise
+        return False
     except sqlite3.DatabaseError:
         return False
     finally:
@@ -1602,6 +1618,7 @@ class Catalog:
         # Scanned data can be read again, so do not wait for the disk after every book. User edits do wait.
         self.db.execute("pragma synchronous = normal")
         result = {"added": 0, "updated": 0, "missing": 0, "changed": set(), "busy": [], "folders": folders, "unreadable": unreadable}
+        missing_now = set()
         rows = {os.path.normcase(r["path"]): r for r in self.db.execute("select * from files")}
         with self.db:
             for key, row in rows.items():
@@ -1611,7 +1628,7 @@ class Catalog:
                 elif (not row["missing"] and self.in_library(row["path"])
                         and not any(parts_below(row["path"], folder) for folder in unreadable)):
                     self.db.execute("update files set missing = 1 where id = ?", (row["id"],))
-                    result["missing"] += 1
+                    missing_now.add(row["id"])
 
         todo, new = [], {}
         for key, path in found.items():
@@ -1625,7 +1642,7 @@ class Catalog:
                 new.setdefault(self._identity(path, stat.st_size, stat.st_mtime_ns), []).append((path, stat))
             elif row["id"] in force or (row["size"], row["mtime"]) != (stat.st_size, stat.st_mtime_ns):
                 todo.append((path, stat, row["id"]))
-        result["missing"] = max(0, result["missing"] - self._follow_renames(new))
+        result["missing"] = len(missing_now - self._follow_renames(new))
         todo += [(path, stat, None) for group in new.values() for path, stat in group]
         # Better formats first, so that grouping does not depend on file names.
         todo.sort(key=lambda t: (ORDER.index(EXTENSIONS[os.path.splitext(t[0])[1].lower()]), t[0].casefold()))
@@ -1693,8 +1710,11 @@ class Catalog:
                 number = self.db.execute("insert into folder_covers(folder, stamp, usable) values (?, ?, ?) on conflict(folder) "
                                          "do update set stamp = excluded.stamp, usable = excluded.usable returning id",
                                          (folder, stamp, bool(image))).fetchone()[0]
+                target = self.covers / f"folder-{number}.jpg"
                 if image:
-                    (self.covers / f"folder-{number}.jpg").write_bytes(image)
+                    target.write_bytes(image)
+                else:
+                    target.unlink(missing_ok=True)
 
     @staticmethod
     def _identity(path, size, mtime):
@@ -1707,7 +1727,7 @@ class Catalog:
             key = self._identity(row["path"], row["size"], row["mtime"])
             if key in new and (row["missing"] or not self.in_library(row["path"]) and not os.path.exists(row["path"])):
                 lost.setdefault(key, []).append(row)
-        moved = 0
+        moved = set()
         with self.db:
             for key, rows in lost.items():
                 if len(rows) == 1 and len(new[key]) == 1 and key[0]:
@@ -1715,7 +1735,7 @@ class Catalog:
                     self.db.execute("update files set path = ?, folder_key = ?, name_key = ?, missing = 0 where id = ?",
                                     (path, *path_keys(path), rows[0]["id"]))
                     self._refresh(rows[0]["book_id"])
-                    moved += 1
+                    moved.add(rows[0]["id"])
         return moved
 
     def _find_book(self, fmt, folder_key, name_key, meta_key):
@@ -1754,8 +1774,11 @@ class Catalog:
     def export_csv(self, path):
         # A title starting with = would run as a formula in Excel.
         safe = lambda v: "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\International") as key:
-            separator = winreg.QueryValueEx(key, "sList")[0]  # Excel splits columns by it, Czech has a semicolon
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\International") as key:
+                separator = winreg.QueryValueEx(key, "sList")[0]  # Excel splits columns by it, Czech has a semicolon
+        except OSError:
+            separator = ","
         with open(path, "w", encoding="utf-8-sig", newline="") as file:
             writer = csv.writer(file, delimiter=separator if len(separator) == 1 else ",")
             writer.writerow([tr("Název"), tr("Autor"), tr("Série"), tr("Díl"), tr("Rok"), tr("Vydavatel"), tr("Formáty"), tr("Složka"),

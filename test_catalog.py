@@ -205,6 +205,16 @@ class DataSafety(Base):
         self.scan()
         self.assertFalse(self.assert_kept()["missing"])
 
+    def test_healthy_raises_when_database_is_locked(self):
+        for message in ("database is locked", "database table is busy"):
+            conn = mock.MagicMock()
+            conn.execute.side_effect = sqlite3.OperationalError(message)
+            with mock.patch("catalog.sqlite3.connect", return_value=conn) as connect:
+                with self.assertRaises(sqlite3.OperationalError):
+                    catalog.healthy(self.data / "books.db")
+                connect.assert_called_once_with(self.data / "books.db", timeout=10)
+                conn.close.assert_called_once()
+
 
 class OldCatalog(unittest.TestCase):
     def test_places_from_before_progress_are_kept(self):
@@ -241,17 +251,31 @@ class Scanning(Base):
         for name in ("jedna", "dvě"):
             (self.lib / name / "Cover.JPG").write_bytes(picture("JPG", 300, 450))
         self.scan()
-        self.assertEqual(QImage(self.books["jedna"]["cover"]).width(), 300)
+        folder_cover = pathlib.Path(self.books["jedna"]["cover"])
+        self.assertEqual(QImage(str(folder_cover)).width(), 300)
         self.assertNotIn("folder", self.books["dvě"]["cover_key"])  # whose would it be?
         (self.lib / "jedna" / "Cover.JPG").write_bytes(b"nic")
         self.scan()
         self.assertEqual(self.books["jedna"]["cover_key"], embedded)
+        self.assertFalse(folder_cover.exists())
         (self.lib / "jedna" / "Cover.JPG").write_bytes(picture("JPG", 200, 300))
         self.scan()
         self.assertEqual(QImage(self.books["jedna"]["cover"]).width(), 200)
         (self.lib / "jedna" / "Cover.JPG").unlink()
         self.scan()
         self.assertEqual(self.books["jedna"]["cover_key"], embedded)
+
+    def test_missing_count_ignores_previously_missing_renames(self):
+        make_epub(self.lib / "a.epub", title="A")
+        make_epub(self.lib / "b.epub", title="B")
+        self.scan()
+        (self.lib / "a.epub").rename(self.lib.parent / "a-moved.epub")
+        first = self.cat.scan()
+        self.assertEqual(first["missing"], 1)
+        (self.lib.parent / "a-moved.epub").rename(self.lib / "a-renamed.epub")
+        (self.lib / "b.epub").unlink()
+        second = self.cat.scan()
+        self.assertEqual(second["missing"], 1)
 
     def test_scan_never_decodes_pictures_in_its_own_thread(self):
         make_epub(self.lib / "a.epub")
@@ -482,6 +506,36 @@ class Formats(Base):
         self.cat.export_json(self.data / "x.json")
         self.assertIn("Název;Autor;", (self.data / "x.csv").read_text("utf-8-sig"))
         self.assertIn("'=1+1", (self.data / "x.csv").read_text("utf-8-sig"))
+        with mock.patch("winreg.OpenKey", side_effect=FileNotFoundError("no sList")):
+            self.cat.export_csv(self.data / "fallback.csv")
+        self.assertIn("Název,Autor,", (self.data / "fallback.csv").read_text("utf-8-sig"))
+
+    def test_epub_container_case_and_missing_rootfile(self):
+        lower = self.lib / "lower.epub"
+        with zipfile.ZipFile(lower, "w") as z:
+            z.writestr("meta-inf/container.xml", '<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>')
+            z.writestr("O/b.opf", '<package><metadata/><manifest><item id="c" href="c.xhtml"/></manifest><spine><itemref idref="c"/></spine></package>')
+            z.writestr("O/c.xhtml", "<html><body><p>Ahoj</p></body></html>")
+        book = catalog.Epub(lower)
+        book.close()
+
+        no_container = self.lib / "no-container.epub"
+        with zipfile.ZipFile(no_container, "w") as z:
+            z.writestr("O/c.xhtml", "<p>x</p>")
+        with self.assertRaisesRegex(ValueError, "container.xml"):
+            catalog.Epub(no_container)
+
+        no_rootfile = self.lib / "no-rootfile.epub"
+        with zipfile.ZipFile(no_rootfile, "w") as z:
+            z.writestr("META-INF/container.xml", "<container><rootfiles/></container>")
+        with self.assertRaisesRegex(ValueError, "odkaz na obsah"):
+            catalog.Epub(no_rootfile)
+
+    def test_mobi_resource_ignores_non_ascii_digits(self):
+        book = object.__new__(catalog.Mobi)
+        book.first_image = 1
+        book.offsets = [0, 10, 20]
+        self.assertIsNone(book.resource(0, "²"))
 
 
 class Contents(Base):
@@ -892,6 +946,13 @@ class Windows(Base):
         self.assertEqual(look(hidden, 'a<p class="h">b<i>c</i></p>d<img class="h"/>e'), '<div class="x-body">ade</div>')
         self.assertIn("text", look(hidden, '<span class="h">text'))  # never closed: better too much than nothing
         self.assertEqual(look("p { font-weight: bold }", "<p>x</p>", wanted={"display"}), '<div class="x-body"><p>x</p></div>')
+        self.assertIn('align="center"', catalog.styled('<p STYLE="text-align: center">Hello</p>', [], 18))
+        self.assertIn("x-beside", catalog.styled('<img width="150" style="float: left" src="a.jpg">', [], 18))
+        self.assertNotIn("x-beside", catalog.styled('<img width="150" src="a.jpg">', [], 18))
+        self.assertNotIn("x-beside", catalog.styled('<img width="150" style="float: left; width: 900px" src="a.jpg">', [], 18))
+        both = catalog.styled('<img width="150" style="float: left" src="a.jpg"><img width="200" style="float: left" src="b.jpg">', [], 18)
+        self.assertEqual(both.count("x-beside"), 2)
+        self.assertNotEqual(*catalog.re.findall(r'width="(\d+)"', both)[:2])
 
     def test_styles_do_not_freeze_on_a_wicked_book(self):
         many = 200_000
@@ -1424,7 +1485,10 @@ class Windows(Base):
             self.assertTrue(boxed(css), css)
         for css in ("border: 0", "border: none", "border: 0 solid", "border-style: solid; border-width: 0", "border-top: 1px solid",
                     "border-style: solid; border-width: 0 0 0 2px", "background: white", "background: transparent",
-                    "background-color: #ffffff", "border-color: red", "border: 1px solid; display: none"):
+                    "background-color: #ffffff", "background-color: rgba(0, 0, 0, 0)", "background-color: rgba(255, 255, 255, 0)",
+                    "background-color: rgba(0, 0, 0, 0.0)", "background-color: rgba(0, 0, 0, .0)",
+                    "background-color: hsla(120, 50%, 50%, 0)", "background: rgba(0, 0, 0, 0) no-repeat",
+                    "border-color: red", "border: 1px solid; display: none"):
             self.assertFalse(boxed(css), css)
         self.assertTrue(boxed("border: 1px solid", '<div class="b"><p>x</p><div class="b">y</div></div>'))  # one is enough
         self.assertTrue(boxed("border: 1px solid", '<div class="b"><p>x</p>'))  # never closed
@@ -2066,6 +2130,40 @@ class Windows(Base):
     def test_reader_drops_book_colours_only(self):
         self.assertEqual(app.without_colors('<p style="color:#000; margin:1px">color: red <font color="black">x</font></p>'),
                          '<p style=" margin:1px">color: red <font >x</font></p>')
+        cleaned = app.without_colors('<div style="border-color: red; color: black">x</div>')
+        self.assertIn("border-color: red", cleaned)
+        self.assertNotIn("color: black", cleaned)
+        self.assertNotIn("border- ", cleaned)
+
+    def test_reader_leave_stops_timers_and_removes_event_filter(self):
+        make_epub(self.lib / "a.epub")
+        reader = app.Reader(None, "t", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        self.addCleanup(reader.deleteLater)
+        reader.show_panel.setChecked(True)
+        reader.delay.start()
+        reader.page.later.start()
+        with mock.patch.object(qt, "removeEventFilter", wraps=qt.removeEventFilter) as remove_filter:
+            reader.leave()
+            remove_filter.assert_called_once_with(reader)
+        self.assertFalse(reader.delay.isActive())
+        self.assertFalse(reader.page.later.isActive())
+
+    def test_reader_sanitizes_font_family_and_note_links(self):
+        make_epub(self.lib / "a.epub")
+        self.cat.set("reader_font", 'Evil"; color: red; /*')
+        reader = app.Reader(None, "t", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
+        self.addCleanup(lambda: reader.done(0))
+        self.assertNotIn("font-family:", reader.page.styleSheet())
+        reader.show_note(0, "n1", "<p>Poznámka</p>")
+        note_browser = next(w for w in reader.findChildren(app.QTextBrowser) if w.accessibleName() == "Text poznámky")
+        self.assertFalse(note_browser.openLinks())
+        note_browser.window().close()
+        qt.processEvents()
+        with mock.patch.object(reader.page, "font", return_value=app.QFont("Evil'; color: red; /*")):
+            reader.show_note(0, "n1", "<p>Poznámka</p>")
+        note_browser = next(w for w in reader.findChildren(app.QTextBrowser) if w.accessibleName() == "Text poznámky")
+        self.assertNotIn("font-family:", note_browser.styleSheet())
+        note_browser.window().close()
 
     def test_new_file_appears_by_itself(self):
         make_epub(self.lib / "a.epub")

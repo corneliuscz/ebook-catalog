@@ -1423,7 +1423,7 @@ class Page(QTextBrowser):
 
 def without_colors(text, fonts=True):
     """Drop colours, and fonts too, set by the book; black text would vanish in the dark theme."""
-    declared = r"""(?i)\b(?:background-)?color\s*:[^;"'<>]*;?|\bbackground\s*:[^;"'<>]*;?|\b(?:bg)?color\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"""
+    declared = r"""(?i)(?<![\w-])(?:background-)?color\s*:[^;"'<>]*;?|(?<![\w-])background\s*:[^;"'<>]*;?|\b(?:bg)?color\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"""
     # A renamed property is ignored, which is safer than cutting out font names with quotes in them.
     fonts = fonts and r"(?i)\bfont-family(?=\s*:)|(?<=\s)face(?=\s*=)"
     text = re.sub(r"<[^<>]+>", lambda tag: re.sub(declared, "", tag[0]), text)
@@ -1774,6 +1774,9 @@ class Reader(QDialog):
         self.saver.stop()
         self.seeker.stop()
         self.slow.stop()
+        self.delay.stop()
+        self.page.later.stop()
+        QApplication.instance().removeEventFilter(self)
         try:
             self.remember()
         finally:
@@ -1949,13 +1952,14 @@ class Reader(QDialog):
             first, last = match.span()
             found.append((chapter, number, text[max(0, first - 60):first], text[first:last], text[last:last + 90]))
         at = bisect.bisect_left(self.hits, found[0]) if found else 0  # the list keeps the order of the book
+        inserted_before = bool(found) and at < len(self.hits)
         self.hits[at:at] = found
         if self.hit is not None and at <= self.hit:
             self.hit += len(found)
         self.seen += 1
         if self.seen > len(self.book.chapters) or len(self.hits) == self.MOST:
             self.seeker.stop()
-        if not self.seeker.isActive() or time.monotonic() - self.shown > 0.3:
+        if not self.seeker.isActive() or inserted_before or time.monotonic() - self.shown > 0.3:
             self.list_hits()
             self.shown = time.monotonic()
 
@@ -2279,7 +2283,7 @@ class Reader(QDialog):
     def show_text(self):
         self.page.size_ = size = self.settings.get("reader_size", self.SIZE)
         font = self.settings.get("reader_font")  # none: the one from the theme
-        family = f'font-family: "{font}";' if font and font != PUBLISHER else ""
+        family = f'font-family: "{font}";' if font and font != PUBLISHER and not re.search(r"['\"\\{};]", font) else ""
         self.page.setStyleSheet(f"QTextBrowser {{ font-size: {size}px; {family} }}")
         self.page.letters = self.settings.get("reader_width", Page.LINE)
         self.page.paged = paged = self.settings.get("reader_paged", False)
@@ -2349,7 +2353,6 @@ class Reader(QDialog):
         self.simple = None
         self.mark_hits()
 
-    # shortcut: sizes in em follow the text size only when the chapter is loaded again, reload in change_text if it bothers
     def picture_sizes(self, text):
         """Widths written right in the pictures."""
         def limit(tag):
@@ -2459,10 +2462,12 @@ class Reader(QDialog):
         bubble = QWidget(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
         bubble.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)  # for the round corners
         bubble.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        text = QTextBrowser(accessibleName=tr("Text poznámky"))
+        text = QTextBrowser(openLinks=False, accessibleName=tr("Text poznámky"))
         text.setFrameShape(QTextBrowser.Shape.NoFrame)
         size = max(13, round(0.9 * self.page.size_))
-        text.setStyleSheet(f"QTextBrowser {{ font-family: '{self.page.font().family()}'; font-size: {size}px; }}")
+        note_font = self.page.font().family()
+        family = f"font-family: '{note_font}'; " if note_font and not re.search(r"['\"\\{};]", note_font) else ""
+        text.setStyleSheet(f"QTextBrowser {{ {family}font-size: {size}px; }}")
         text.document().setDocumentMargin(0)
         text.document().setDefaultStyleSheet("p { margin: 0 0 6px 0; }")
         text.setHtml(note)
@@ -3518,6 +3523,8 @@ class Window(QMainWindow):
         """Open the new version of a book whose file was replaced while it was being read, in the same place."""
         for old in [r for r in self.readers if r.file_id in self.replaced and not r.end]:
             book, file = next(((b, f) for b in self.books for f in b["files"] if f["id"] == old.file_id), (None, None))
+            if not file:
+                continue
             try:
                 catalog.open_book(file["path"], file["format"]).close()
             except Exception:  # half copied or broken; what is on screen is still better
