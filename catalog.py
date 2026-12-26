@@ -43,6 +43,8 @@ PDF_TIMEOUT = 30
 PICTURES = ("jpeg", "png", "gif", "webp", "bmp")  # not SVG: it can load other files, even from the network
 CAPTION = re.compile("(?i)caption|credit")  # in class names
 IN_APP = ("epub", "mobi", "azw")  # formats the reader shows
+MATH = re.compile(r"(?i)<(?:\w+:)?math\b")
+RIGHT_TO_LEFT = ("ar", "ckb", "dv", "fa", "he", "iw", "ji", "ps", "sd", "ug", "ur", "yi")  # languages
 
 
 class LibraryUnavailable(Exception):
@@ -172,6 +174,12 @@ def attr(element, name):
     return next((v for k, v in element.attrib.items() if k.rsplit("}", 1)[-1] == name), "")
 
 
+def from_right(language):
+    """Whether a language is written from right to left, unless the book has it in Latin letters."""
+    first, *rest = re.split("[-_]", (language or "").strip().lower())
+    return first in RIGHT_TO_LEFT and "latn" not in rest
+
+
 class Epub:
     def __init__(self, path):
         self.zip = zipfile.ZipFile(path)
@@ -253,6 +261,40 @@ class Epub:
         self.chapters = [n for n in (self.locate(self.opf, by_id[r]) for r in spine if r in by_id) if n]
         if not self.chapters:
             raise ValueError(QT_TR_NOOP("v knize není žádný čitelný text"))
+
+    def unsupported(self):
+        """What the reader cannot show properly: "fixed" layout, "math", text and pages from the "right"."""
+        metas = {}
+        for e in self.package.iter():
+            if local(e) == "meta":
+                metas.setdefault(attr(e, "property") or attr(e, "name"), clean(attr(e, "content") or e.text) or "")
+        layout = metas.get("rendition:layout")
+        fixed = layout.lower() in ("pre-paginated", "prepaginated") if layout else (
+            metas.get("fixed-layout", "").lower() == "true" or self.fixed_for_apple())
+        # One fixed page, usually the cover, does not make a fixed book; a part may differ from the rest both ways.
+        parts = [attr(e, "properties").split() for e in self.package.iter() if local(e) == "itemref"]
+        pages = sum("rendition:layout-pre-paginated" in p or fixed and "rendition:layout-reflowable" not in p for p in parts)
+        math, turned = False, 0
+        for index in range(len(self.chapters)):
+            try:
+                text = self.text(index)
+            except Exception:  # the reader says so in its place
+                continue
+            math = math or bool(MATH.search(text) and MATH.search(without_hidden(text)))
+            turned += any(attribute(tag, "dir").lower() == "rtl" for tag in re.findall(r"(?i)<(?:html|body)\b([^<>]*)>", text))
+        direction = next((attr(e, "page-progression-direction") for e in self.package.iter() if local(e) == "spine"), "").lower()
+        right = (direction == "rtl" or metas.get("primary-writing-mode", "").lower().endswith("-rl")
+                 or 2 * turned > len(self.chapters) or direction != "ltr" and from_right(self.metadata()["language"]))
+        return [name for name, found in (("fixed", 2 * pages > len(parts)), ("math", math), ("right", right)) if found]
+
+    def fixed_for_apple(self):
+        """EPUB 2 had no word for a fixed layout, so Apple put it in a file of its own."""
+        name = self.names.get("meta-inf/com.apple.ibooks.display-options.xml")
+        try:
+            options = ET.fromstring(zip_read(self.zip, name, MB)).iter() if name else ()
+        except Exception:
+            return False
+        return any(attr(e, "name") == "fixed-layout" and (clean(e.text) or "").lower() == "true" for e in options)
 
     def contents(self):
         """[(title, chapter, anchor, level)]: the EPUB 3 navigation, or the older NCX."""
@@ -1043,6 +1085,15 @@ class Mobi:
         widths = [w for w in itertools.islice((attribute(m[1], "width") for part in self.chapters
                                                for m in re.finditer(r"<p\b([^<>]*)>", part)), 3000) if w]
         self.indented = 2 * sum(w[0] in "123456789." for w in widths) > len(widths)
+
+    def unsupported(self):
+        """The same as in Epub."""
+        exth = self.exth()
+        value = lambda kind: exth.get(kind, [b""])[0].decode("latin-1").strip("\0 ").lower()
+        # 122 fixed layout, 524 language, 525 writing mode, 527 page progression
+        right = value(527) == "rtl" or value(525).endswith("-rl") or value(527) != "ltr" and from_right(value(524))
+        return [name for name, found in (("fixed", value(122) == "true"), ("math", any(map(MATH.search, self.chapters))),
+                                         ("right", right)) if found]
 
     def contents(self):
         """MOBI has no reliable list of chapters, so take the first line of each part."""

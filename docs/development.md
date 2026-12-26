@@ -71,6 +71,8 @@ A folder watcher starts another scan three seconds after the last change. A scan
 
 `open_book()` returns an `Epub` or `Mobi` object. The reader needs these methods from it: `chapters`, `contents()`, `html()`, `sizes()`, `resource()`, `link()`, `font_rules()`, `rules()`. `Epub` also has `font()`.
 
+`unsupported()` says what the reader cannot show properly: `fixed` layout, `math`, or pages from the `right`. `Window.where_to_open()` then asks before opening. The answer to read here is kept in the setting `read_here` as the id and size of the file. A fixed layout counts only when it holds for more than half of the book, because many ordinary books have a fixed cover.
+
 In `reader.py`, `Reader` is the window: panels, settings, moving through the book. `Page` is the text. A section gets on the screen like this:
 
 1. `html()` returns the text. For MOBI, `mobi_styles()` first turns the `width` and `height` of paragraphs, which are the first line indent and the space above, into styles.
