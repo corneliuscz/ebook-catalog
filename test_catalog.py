@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QDialog, QLabel, 
 
 import app
 import catalog
+import dialogs
 import reader as reader_module
 from reader import PUBLISHER, waiting, without_colors
 import samples
@@ -594,7 +595,7 @@ class Contents(Base):
 class Translations(Base):
     def test_every_text_has_a_translation(self):
         used = set()
-        for module in (app, catalog, reader_module, theme, widgets):
+        for module in (app, catalog, dialogs, reader_module, theme, widgets):
             for node in ast.walk(ast.parse(pathlib.Path(module.__file__).read_text("utf-8"))):
                 if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("tr", "QT_TR_NOOP"):
                     used.update(n.value for n in node.args if isinstance(n, ast.Constant))
@@ -618,7 +619,7 @@ class Translations(Base):
         self.assertEqual((window.sort.text(), window.clear.text()), ("Title: A–Z", "Clear filters"))
         self.assertEqual(app.explain("ValueError: soubor uvnitř knihy je příliš velký: a.xhtml"),
                          "A file inside the book is too large: a.xhtml.")
-        settings = app.Settings(window)
+        settings = dialogs.Settings(window)
         self.assertEqual(settings.language.currentText(), "English")
         settings.language.setCurrentIndex(settings.language.findData("cs"))
         settings.save()
@@ -723,7 +724,7 @@ class Windows(Base):
         make_epub(self.lib / "a.epub", title="A <img src='x'>".replace("<", "&lt;"), description="&lt;a href='http://x'&gt;odkaz&lt;/a&gt;")
         make_pdf(self.lib / "a.pdf")
         window = self.window()
-        detail = app.Detail(window, window.books[0])
+        detail = dialogs.Detail(window, window.books[0])
         detail.notes.setPlainText("rychlá poznámka")
         detail.rate(4)
         detail.accept()
@@ -768,12 +769,12 @@ class Windows(Base):
         window = self.window()
         shown = lambda: window.grid.grab().toImage().pixelColor(2, 2).name()
         original = shown()
-        dialog = app.Settings(window)
+        dialog = dialogs.Settings(window)
         check, button, *_ = dialog.colors["background"]
-        with mock.patch("app.QColorDialog.getColor", return_value=QColor()):
+        with mock.patch("dialogs.QColorDialog.getColor", return_value=QColor()):
             check.click()
         self.assertFalse(check.isChecked())  # nothing picked
-        with mock.patch("app.QColorDialog.getColor", return_value=QColor("#ff0000")):
+        with mock.patch("dialogs.QColorDialog.getColor", return_value=QColor("#ff0000")):
             check.click()
         self.assertEqual((shown(), button.text()), ("#ff0000", "#ff0000"))
         dialog.reject()
@@ -781,7 +782,7 @@ class Windows(Base):
         dialog.save()
         window.customize()
         self.assertEqual(shown(), "#ff0000")
-        dialog = app.Settings(window)
+        dialog = dialogs.Settings(window)
         check, button, *_ = dialog.colors["background"]
         check.click()
         self.assertEqual((shown(), button.text()), (original, original))
@@ -803,7 +804,7 @@ class Windows(Base):
             window.activateWindow()
             qt.processEvents()
             QTest.keyClick(window, Qt.Key.Key_Comma, Qt.KeyboardModifier.ControlModifier)
-            self.assertIsInstance(opened.call_args[0][0], app.Settings)
+            self.assertIsInstance(opened.call_args[0][0], dialogs.Settings)
 
     def test_sort_menu_and_table_header(self):
         for title in "AB":
@@ -858,20 +859,20 @@ class Windows(Base):
             box.setFocus()
             self.assertNotEqual(before, box.grab().toImage())
 
-        dialogs = app.Detail(window, window.books[0]), app.Settings(window)
-        for dialog, editor in zip(dialogs, (dialogs[0].notes, dialogs[1].excluded)):
+        shown = dialogs.Detail(window, window.books[0]), dialogs.Settings(window)
+        for dialog, editor in zip(shown, (shown[0].notes, shown[1].excluded)):
             dialog.show()
             dialog.activateWindow()
             editor.setFocus()
             QTest.keyClick(editor, Qt.Key.Key_Tab)
             self.assertFalse(editor.hasFocus())
             self.assertEqual(editor.toPlainText(), "")
-        for top in (window, *dialogs):
+        for top in (window, *shown):
             for widget in top.findChildren(QWidget):
                 inner = isinstance(widget.parent(), QAbstractSpinBox)
                 if widget.isVisibleTo(top) and widget.focusPolicy() & Qt.FocusPolicy.TabFocus and not inner:
                     self.assertTrue(QAccessible.queryAccessibleInterface(widget).text(QAccessible.Text.Name), widget)
-        for dialog in dialogs:
+        for dialog in shown:
             dialog.reject()
 
     def test_reader_font_and_line_spacing(self):
@@ -1171,7 +1172,7 @@ class Windows(Base):
     def test_detail_texts_take_only_the_space_they_need(self):
         make_epub(self.lib / "a.epub", description="Dlouhý popis knihy. " * 80)
         window = self.window()
-        detail = app.Detail(window, window.books[0])
+        detail = dialogs.Detail(window, window.books[0])
         detail.show()
         qt.processEvents()
         short, empty = detail.description.height(), detail.notes.height()
@@ -1187,7 +1188,7 @@ class Windows(Base):
     def test_dialogs_follow_the_order_on_screen(self):
         make_epub(self.lib / "a.epub", description="Dlouhý popis knihy. " * 80)
         window = self.window()
-        detail = app.Detail(window, window.books[0])
+        detail = dialogs.Detail(window, window.books[0])
         detail.show()
         qt.processEvents()
         chain, widget = [], detail.status
@@ -1211,7 +1212,7 @@ class Windows(Base):
         window.scan = lambda *a: scans.append(a)
         for close, after in (("reject", theme.LIGHT), ("save", theme.DARK)):
             def use():
-                dialog = next(w for w in qt.topLevelWidgets() if isinstance(w, app.Settings) and w.isVisible())
+                dialog = next(w for w in qt.topLevelWidgets() if isinstance(w, dialogs.Settings) and w.isVisible())
                 dialog.theme.setCurrentIndex(dialog.theme.findData("dark"))
                 self.assertEqual(app.colors, theme.DARK)
                 self.assertEqual(dialog.colors["background"][1].text(), theme.DARK["grid"])
@@ -1247,7 +1248,7 @@ class Windows(Base):
     def test_open_button_answers_at_once(self):
         make_pdf(self.lib / "a.pdf")
         window = self.window()
-        detail = app.Detail(window, window.books[0])
+        detail = dialogs.Detail(window, window.books[0])
         before = detail.opener.text()
         with mock.patch("app.QDesktopServices.openUrl", return_value=True):
             detail.opener.click()
@@ -2058,7 +2059,7 @@ class Windows(Base):
 
     def test_reading_continues_where_it_stopped(self):
         window, book, show = self.read_long_book()
-        self.assertEqual(app.Detail(window, book).findChild(QToolButton, "primary").text(), "Číst EPUB")
+        self.assertEqual(dialogs.Detail(window, book).findChild(QToolButton, "primary").text(), "Číst EPUB")
         reader = show()
         reader.page.verticalScrollBar().setValue(3000)
         reader.close()
@@ -2070,7 +2071,7 @@ class Windows(Base):
         self.assertLess(abs(reader.page.cursorForPosition(QPoint(0, 0)).position() - place), 150)
         reader.close()
         self.assertEqual(self.cat.books()[0]["status"], "reading")
-        self.assertEqual(app.Detail(window, book).findChild(QToolButton, "primary").text(), "Pokračovat v EPUB")
+        self.assertEqual(dialogs.Detail(window, book).findChild(QToolButton, "primary").text(), "Pokračovat v EPUB")
 
     def test_place_is_saved_while_reading(self):
         make_epub(self.lib / "a.epub", body="<p>slovo slovo</p>" * 500)
@@ -2134,7 +2135,7 @@ class Windows(Base):
                 buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
                 first = buttons["Otevřít v jiném programu"]
                 asked.append((dialog.windowTitle(), heading.text(), [r.text() for r in reasons]))
-                self.assertEqual((sign.x(), sign.y(), heading.y()), (app.EDGE,) * 3)
+                self.assertEqual((sign.x(), sign.y(), heading.y()), (widgets.EDGE,) * 3)
                 self.assertEqual({heading.x(), first.x()}, {r.x() for r in reasons})  # one left edge
                 self.assertEqual(first.y() - reasons[-1].geometry().bottom() - 1, 24)
                 self.assertTrue(first.isDefault())
@@ -2148,7 +2149,7 @@ class Windows(Base):
             choose(None)
             window.open_file(book, file, window)
             self.assertEqual((len(asked), opened.call_count, window.readers, status()), (1, 0, set(), "unread"))
-            self.assertEqual(asked[0], ("Kniha", "Čtečka knihu neukáže správně", [app.UNSUPPORTED["math"]]))
+            self.assertEqual(asked[0], ("Kniha", "Čtečka knihu neukáže správně", [dialogs.UNSUPPORTED["math"]]))
             choose("Zrušit")
             window.open_file(book, file, window)
             self.assertEqual((asked.pop(), opened.call_count, window.readers), (asked[0], 0, set()))
@@ -2218,7 +2219,7 @@ class Windows(Base):
             window.show_detail(window.model.rows[0])
             window.open_file(window.model.rows[0], window.model.rows[0]["files"][0], window)
             next(iter(window.readers)).close()
-        self.wait(lambda: not any(isinstance(w, (app.Detail, app.Reader)) for w in set(qt.allWidgets()) - before))
+        self.wait(lambda: not any(isinstance(w, (dialogs.Detail, app.Reader)) for w in set(qt.allWidgets()) - before))
         window.close()
 
     def test_unexpected_error_is_written_down(self):
@@ -2267,10 +2268,10 @@ class Windows(Base):
     def delete(self, network, trash):
         make_epub(self.lib / "a.epub")
         window = self.window()
-        detail = app.Detail(window, window.books[0])
+        detail = dialogs.Detail(window, window.books[0])
         yes = QMessageBox.StandardButton.Yes
-        with mock.patch.object(app, "on_network", lambda p: network), mock.patch.object(app, "message", return_value=yes) as asked, \
-                mock.patch.object(app, "move_to_trash", lambda p: trash):
+        with mock.patch.object(dialogs, "on_network", lambda p: network), mock.patch.object(dialogs, "message", return_value=yes) as asked, \
+                mock.patch.object(dialogs, "move_to_trash", lambda p: trash):
             detail.delete(detail.book["files"])
         return asked.call_args_list
 

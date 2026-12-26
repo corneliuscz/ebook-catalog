@@ -19,7 +19,8 @@ Requirements: Windows 10 or 11 and Python 3.14, which uv downloads.
 | Path | Purpose |
 |---|---|
 | `book-catalog.pyw` | Starts the app. Kept tiny because the helper process loads it too. |
-| `app.py` | The main window with the book list, scanning thread, book detail and settings |
+| `app.py` | The main window with the book list, and the scanning thread |
+| `dialogs.py` | Detail of a book, settings and the question where to open a book |
 | `reader.py` | The reader: `Page` is the text, `Reader` the window around it |
 | `widgets.py` | Small parts and texts shared by the windows |
 | `theme.py` | Colours, style sheet, icons and fonts |
@@ -30,7 +31,7 @@ Requirements: Windows 10 or 11 and Python 3.14, which uv downloads.
 | `assets/`, `fonts/` | Icons and the bundled fonts |
 | `setup.cmd` | Installs the libraries and creates the shortcut |
 
-`theme.py` imports none of the others, `widgets.py` only `theme.py` and `catalog.py`, and `reader.py` does not import `app.py`. Keep it so, otherwise the imports run in a circle.
+`theme.py` imports none of the others, `widgets.py` only `theme.py` and `catalog.py`, and `dialogs.py` and `reader.py` import neither each other nor `app.py`. Keep it so, otherwise the imports run in a circle.
 
 The only libraries are PySide6 Essentials (the window) and pypdfium2 (title and first page of a PDF).
 
@@ -111,7 +112,7 @@ The texts in the code are Czech. Wrap each one in `tr()`. For a constant, mark i
 After changing a text, or to add a language (for example `de` instead of `en`):
 
 ```
-.venv\Scripts\pyside6-lupdate app.py catalog.py reader.py theme.py widgets.py -ts lang/en.ts -source-language cs -target-language en -locations none -no-obsolete
+.venv\Scripts\pyside6-lupdate app.py catalog.py dialogs.py reader.py theme.py widgets.py -ts lang/en.ts -source-language cs -target-language en -locations none -no-obsolete
 .venv\Scripts\pyside6-linguist lang/en.ts
 .venv\Scripts\pyside6-lrelease lang/en.ts -qm lang/en.qm
 ```
