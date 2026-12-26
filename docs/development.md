@@ -19,13 +19,18 @@ Requirements: Windows 10 or 11 and Python 3.14, which uv downloads.
 | Path | Purpose |
 |---|---|
 | `book-catalog.pyw` | Starts the app. Kept tiny because the helper process loads it too. |
-| `app.py` | Everything on screen |
+| `app.py` | The main window with the book list, scanning thread, book detail and settings |
+| `reader.py` | The reader: `Page` is the text, `Reader` the window around it |
+| `widgets.py` | Small parts and texts shared by the windows |
+| `theme.py` | Colours, style sheet, icons and fonts |
 | `catalog.py` | Database, scanning, book formats, export. No windows. |
 | `test_catalog.py` | All tests |
 | `samples.py` | A book with every element the reader lays out, and hidden pictures of the reader before and after a change |
 | `lang/` | Translations: `.ts` is the source, `.qm` the compiled file |
 | `assets/`, `fonts/` | Icons and the bundled fonts |
 | `setup.cmd` | Installs the libraries and creates the shortcut |
+
+`theme.py` imports none of the others, `widgets.py` only `theme.py` and `catalog.py`, and `reader.py` does not import `app.py`. Keep it so, otherwise the imports run in a circle.
 
 The only libraries are PySide6 Essentials (the window) and pypdfium2 (title and first page of a PDF).
 
@@ -66,7 +71,7 @@ A folder watcher starts another scan three seconds after the last change. A scan
 
 `open_book()` returns an `Epub` or `Mobi` object. The reader needs these methods from it: `chapters`, `contents()`, `html()`, `sizes()`, `resource()`, `link()`, `font_rules()`, `rules()`. `Epub` also has `font()`.
 
-In `app.py`, `Reader` is the window: panels, settings, moving through the book. `Page` is the text. A section gets on the screen like this:
+In `reader.py`, `Reader` is the window: panels, settings, moving through the book. `Page` is the text. A section gets on the screen like this:
 
 1. `html()` returns the text. For MOBI, `mobi_styles()` first turns the `width` and `height` of paragraphs, which are the first line indent and the space above, into styles.
 2. `catalog.styled()` works out which styles of the book hold for each element and writes them into it in pixels. Anything not in `STYLES` is dropped, colors always. With **Normalize** only `NORMAL` is left: hidden parts and raised or lowered text.
@@ -104,7 +109,7 @@ The texts in the code are Czech. Wrap each one in `tr()`. For a constant, mark i
 After changing a text, or to add a language (for example `de` instead of `en`):
 
 ```
-.venv\Scripts\pyside6-lupdate app.py catalog.py -ts lang/en.ts -source-language cs -target-language en -locations none -no-obsolete
+.venv\Scripts\pyside6-lupdate app.py catalog.py reader.py theme.py widgets.py -ts lang/en.ts -source-language cs -target-language en -locations none -no-obsolete
 .venv\Scripts\pyside6-linguist lang/en.ts
 .venv\Scripts\pyside6-lrelease lang/en.ts -qm lang/en.qm
 ```

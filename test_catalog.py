@@ -3,6 +3,7 @@ import ast
 import hashlib
 import os
 import pathlib
+import re
 import sqlite3
 import struct
 import tempfile
@@ -14,14 +15,21 @@ import zipfile
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PySide6.QtCore import QBuffer, QEventLoop, QIODevice, QPoint, QPointF, Qt, QTimer, QTranslator, QUrl
-from PySide6.QtGui import QAccessible, QColor, QImage, QTextDocument, QWheelEvent
+from PySide6.QtCore import (QBuffer, QEventLoop, QIODevice, QLocale, QPoint, QPointF, QSize, QTimer, QTranslator, QUrl,
+                            Qt)
+from PySide6.QtGui import (QAccessible, QColor, QFont, QFontDatabase, QFontInfo, QFontMetricsF, QImage, QPixmapCache,
+                           QTextBlockFormat, QTextCursor, QTextDocument, QTextFormat, QTextLength, QWheelEvent)
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLabel, QPushButton, QToolButton, QWidget
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QDialog, QLabel, QMessageBox, QPushButton, QTextBrowser,
+                               QToolButton, QWidget)
 
 import app
 import catalog
+import reader as reader_module
+from reader import PUBLISHER, waiting, without_colors
 import samples
+import theme
+import widgets
 
 qt = QApplication([])
 
@@ -586,7 +594,7 @@ class Contents(Base):
 class Translations(Base):
     def test_every_text_has_a_translation(self):
         used = set()
-        for module in (app, catalog):
+        for module in (app, catalog, reader_module, theme, widgets):
             for node in ast.walk(ast.parse(pathlib.Path(module.__file__).read_text("utf-8"))):
                 if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("tr", "QT_TR_NOOP"):
                     used.update(n.value for n in node.args if isinstance(n, ast.Constant))
@@ -619,7 +627,7 @@ class Translations(Base):
     def test_system_language_falls_back_to_english(self):
         self.addCleanup(app.set_language, "cs")
         for names, text in ((["cs-CZ"], "Hledat"), (["de-DE", "en-US"], "Search"), (["ja-JP"], "Search")):
-            with mock.patch.object(app.QLocale, "system", return_value=mock.Mock(uiLanguages=lambda: names)):
+            with mock.patch.object(QLocale, "system", return_value=mock.Mock(uiLanguages=lambda: names)):
                 app.set_language("system")
             self.assertEqual(app.tr("Hledat"), text)
 
@@ -832,7 +840,7 @@ class Windows(Base):
             reader.page.space_lines()
             lines = reader.page.document().begin().layout()
             self.assertAlmostEqual(lines.lineAt(2).y() - lines.lineAt(1).y(), 1.75 * 18, delta=1.1)
-        reader.change_text(reader_font=app.PUBLISHER)  # also when the book brings a font unlike the one of the theme
+        reader.change_text(reader_font=PUBLISHER)  # also when the book brings a font unlike the one of the theme
         for value in (1.5, 2.25):
             choose(value)
             reader.page.setHtml("<p style=\"font-family: Arial\">" + "slovo " * 300 + "</p>")
@@ -854,7 +862,7 @@ class Windows(Base):
         self.assertLessEqual(reader.panel.geometry().bottom(), reader.height())
         checked = lambda: [key for key, button in reader.swatches.items() if button.isChecked()]
         self.assertEqual(checked(), ["light"])  # follows the application
-        for key, (_, palette) in app.PAGES.items():
+        for key, (_, palette) in theme.PAGES.items():
             reader.swatches[key].click()
             self.assertEqual((checked(), self.cat.get("reader_page")), ([key], key))
             corner = reader.page.grab().toImage().pixelColor(60, 5).name()
@@ -910,7 +918,7 @@ class Windows(Base):
                 self.assertTrue(block.blockFormat().alignment() & side, block.text()[:20])
             for block, spacing in zip(blocks, (1.3, 1.3, 1.5)):
                 last = block.layout().lineCount() - 1
-                font = app.QFontInfo(block.begin().fragment().charFormat().font()).pixelSize() if spacing == 1.3 else reader.page.size_
+                font = QFontInfo(block.begin().fragment().charFormat().font()).pixelSize() if spacing == 1.3 else reader.page.size_
                 pitch = block.layout().lineAt(last).y() - block.layout().lineAt(last - 1).y()
                 self.assertAlmostEqual(pitch / font, spacing, delta=0.06)
         reader.normalize.click()  # off: the way the book has it
@@ -1042,7 +1050,7 @@ class Windows(Base):
             check()
         for width in (1300, 1700):
             reader.resize(width, 800)
-            app.QApplication.processEvents()
+            QApplication.processEvents()
             check()
         left = reader.page.viewport().x()
         self.assertLess(abs(reader.page.width() - reader.page.viewport().geometry().right() - left), 30)
@@ -1053,9 +1061,9 @@ class Windows(Base):
         self.assertEqual(catalog.named_font(bytes(font), "X"), font)
         entry = next(at for at in range(12, 1000, 16) if font[at:at + 4] == b"name")
         struct.pack_into(">H", font, struct.unpack_from(">L", font, entry + 8)[0] + 2, 0)  # no names at all
-        number = app.QFontDatabase.addApplicationFontFromData(catalog.named_font(bytes(font), "Můj font"))
-        self.assertEqual(app.QFontDatabase.applicationFontFamilies(number), ["M16fj font"])
-        app.QFontDatabase.removeApplicationFont(number)
+        number = QFontDatabase.addApplicationFontFromData(catalog.named_font(bytes(font), "Můj font"))
+        self.assertEqual(QFontDatabase.applicationFontFamilies(number), ["M16fj font"])
+        QFontDatabase.removeApplicationFont(number)
 
     def test_publisher_fonts(self):
         font = (pathlib.Path(app.__file__).parent / "fonts" / "Vollkorn-Regular.ttf").read_bytes()
@@ -1130,12 +1138,12 @@ class Windows(Base):
         window = self.window()
         scans = []
         window.scan = lambda *a: scans.append(a)
-        for close, after in (("reject", app.LIGHT), ("save", app.DARK)):
+        for close, after in (("reject", theme.LIGHT), ("save", theme.DARK)):
             def use():
                 dialog = next(w for w in qt.topLevelWidgets() if isinstance(w, app.Settings) and w.isVisible())
                 dialog.theme.setCurrentIndex(dialog.theme.findData("dark"))
-                self.assertEqual(app.colors, app.DARK)
-                self.assertEqual(dialog.colors["background"][1].text(), app.DARK["grid"])
+                self.assertEqual(app.colors, theme.DARK)
+                self.assertEqual(dialog.colors["background"][1].text(), theme.DARK["grid"])
                 getattr(dialog, close)()
             QTimer.singleShot(50, use)
             window.settings()
@@ -1146,8 +1154,8 @@ class Windows(Base):
         picture = QImage(100, 300, QImage.Format.Format_RGB32)
         picture.fill(QColor("#c02020"))
         picture.save(str(self.data / "narrow.png"))
-        app.QPixmapCache.clear()
-        card = app.card_cover({"cover": str(self.data / "narrow.png"), "cover_key": "narrow"}, app.QSize(172, 226)).toImage()
+        QPixmapCache.clear()
+        card = app.card_cover({"cover": str(self.data / "narrow.png"), "cover_key": "narrow"}, QSize(172, 226)).toImage()
         self.assertEqual(card.size().toTuple(), (172, 226))
         side = card.pixelColor(5, 113)
         self.assertGreater(side.red(), 2 * side.green())
@@ -1306,7 +1314,7 @@ class Windows(Base):
                 reader.zoom(1)
                 self.assertIsNone(qt.overrideCursor())
         self.assertEqual(seen, [None, None, Qt.CursorShape.WaitCursor, Qt.CursorShape.WaitCursor])
-        with self.assertRaises(ZeroDivisionError), app.waiting(200_000):
+        with self.assertRaises(ZeroDivisionError), waiting(200_000):
             1 / 0
         self.assertIsNone(qt.overrideCursor())  # not even an error leaves it there
 
@@ -1331,7 +1339,7 @@ class Windows(Base):
             self.assertEqual((left("Popisek"), blocks["Popisek"].blockFormat().alignment()), (0, Qt.AlignmentFlag.AlignHCenter))
             for name in ("USAF Photo", "Popisek"):
                 font = blocks[name].begin().fragment().charFormat().font()
-                self.assertTrue(font.bold() and app.QFontInfo(font).pixelSize() < 18, name)
+                self.assertTrue(font.bold() and QFontInfo(font).pixelSize() < 18, name)
             self.assertNotEqual(blocks["a"].blockFormat().alignment(), Qt.AlignmentFlag.AlignHCenter)  # three: just small text
         reader.close()
 
@@ -1357,7 +1365,7 @@ class Windows(Base):
         with mock.patch.object(app, "SETTLE_MS", 10), mock.patch.object(app, "Scan", wraps=app.Scan) as scans:
             window = self.window()
             self.wait(lambda: scans.called and not window.thread_)
-            dialog = app.QDialog(window)
+            dialog = QDialog(window)
             dialog.setModal(True)
             dialog.show()
             make_epub(self.lib / "b.epub", title="Nová")
@@ -1402,15 +1410,15 @@ class Windows(Base):
             return cursor.charFormat(), cursor.blockFormat().alignment()
         self.assertTrue(look("Kdo se ptá")[0].fontItalic())
         self.assertFalse(look("stojaté")[0].fontItalic())
-        self.assertEqual(look("verzálky")[0].fontCapitalization(), app.QFont.Capitalization.AllUppercase)
+        self.assertEqual(look("verzálky")[0].fontCapitalization(), QFont.Capitalization.AllUppercase)
         self.assertIn("Kapitálky", document.toPlainText())  # to copy and search
-        self.assertEqual(look("K")[0].fontCapitalization(), app.QFont.Capitalization.MixedCase)
-        self.assertEqual(look("apitálky")[0].fontCapitalization(), app.QFont.Capitalization.AllUppercase)
-        self.assertEqual(app.QFontInfo(look("apitálky")[0].font()).pixelSize(), 14)
+        self.assertEqual(look("K")[0].fontCapitalization(), QFont.Capitalization.MixedCase)
+        self.assertEqual(look("apitálky")[0].fontCapitalization(), QFont.Capitalization.AllUppercase)
+        self.assertEqual(QFontInfo(look("apitálky")[0].font()).pixelSize(), 14)
         self.assertGreater(look("prostrkané")[0].fontLetterSpacing(), 3)
         for normal in (18, 24):  # sizes follow the size of the text
             for text, size in (("Druhý. Loď", 1), ("větší", 1.4), ("a ještě menší", 0.7), ("Nadpis první", 1.8), ("Drobné", 0.7)):
-                self.assertAlmostEqual(app.QFontInfo(look(text)[0].font()).pixelSize(), size * normal, delta=0.6, msg=text)
+                self.assertAlmostEqual(QFontInfo(look(text)[0].font()).pixelSize(), size * normal, delta=0.6, msg=text)
             reader.change_text(reader_size=24)
         sides = {"Kdo se ptá": flags.AlignHCenter, "Karel Čapek": flags.AlignRight, "Nadpis druhé": flags.AlignHCenter, "715": flags.AlignRight}
         for choice, usual in ((None, flags.AlignJustify), ("left", flags.AlignLeft), ("justify", flags.AlignJustify)):
@@ -1436,7 +1444,7 @@ class Windows(Base):
                 self.assertGreater(above, 2 * below - 2)
                 self.assertGreater(below, 0.5 * size)
             self.assertEqual(shape("Nadpis první").topMargin(), 0)  # right under another heading
-            self.assertAlmostEqual(app.QFontInfo(reader.page.document().find("Nadpis první").charFormat().font()).pixelSize(), 1.8 * size, delta=1)
+            self.assertAlmostEqual(QFontInfo(reader.page.document().find("Nadpis první").charFormat().font()).pixelSize(), 1.8 * size, delta=1)
             reader.change_text(reader_normalize=False)
             second = shape("Druhý. Loď")
             self.assertAlmostEqual(second.textIndent(), 1.2 * size, delta=1)
@@ -1451,8 +1459,8 @@ class Windows(Base):
     def test_system_fonts_wait_until_they_are_wanted(self):
         make_epub(self.lib / "a.epub")
         self.cat.set("reader_font", "Nějaké systémové")
-        with mock.patch.object(app.QFontDatabase, "families", return_value=["Jiné", "Nějaké systémové", "@Jiné"]) as families, \
-                mock.patch.object(app.QFontDatabase, "isSmoothlyScalable", return_value=True):
+        with mock.patch.object(QFontDatabase, "families", return_value=["Jiné", "Nějaké systémové", "@Jiné"]) as families, \
+                mock.patch.object(QFontDatabase, "isSmoothlyScalable", return_value=True):
             reader = app.Reader(None, "a", catalog.open_book(self.lib / "a.epub", "epub"), self.cat)
             reader.show()
             reader.show_panel.click()
@@ -1483,12 +1491,12 @@ class Windows(Base):
             self.assertTrue(document.find("Pojem", document.find("Seznam pojmů")).charFormat().font().bold())
             self.assertGreater(block("odrážka").blockFormat().bottomMargin(), 5)
             number = block("velké číslo")
-            wide = app.QFontMetricsF(reader.page.font()).horizontalAdvance(number.textList().itemText(number))
+            wide = QFontMetricsF(reader.page.font()).horizontalAdvance(number.textList().itemText(number))
             self.assertGreater(document.indentWidth(), wide)
             lines, at = [], document.begin()
             while at.isValid():
-                if at.blockFormat().hasProperty(app.QTextFormat.Property.BlockTrailingHorizontalRulerWidth.value):
-                    lines.append(at.blockFormat().lengthProperty(app.QTextFormat.Property.BlockTrailingHorizontalRulerWidth.value).value(100))
+                if at.blockFormat().hasProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth.value):
+                    lines.append(at.blockFormat().lengthProperty(QTextFormat.Property.BlockTrailingHorizontalRulerWidth.value).value(100))
                 at = at.next()
             self.assertEqual(lines, [25, 25, 25] if normalize else [25, 60])
         layout = document.documentLayout()  # under a quotation made of a <div>
@@ -1568,7 +1576,7 @@ class Windows(Base):
             self.assertEqual([line(row).bottomBorderBrush().color().name() for row in range(2)],
                              [reader.look["muted"], reader.look["border"]])
             self.assertEqual((line(1).leftPadding(), line(1).topPadding()), (12, 6))
-            self.assertEqual(app.QFontInfo(document.find("1976").charFormat().font()).pixelSize(), 18)
+            self.assertEqual(QFontInfo(document.find("1976").charFormat().font()).pixelSize(), 18)
             self.assertEqual(table.cellAt(2, 1).firstCursorPosition().blockFormat().topMargin(), 0)
             self.assertEqual(table.cellAt(2, 1).lastCursorPosition().blockFormat().bottomMargin(), 0)
             for words in ("1976", "15,000", "Počet"):  # not broken by the long text next to them
@@ -1585,13 +1593,13 @@ class Windows(Base):
 
         class Credit:  # whether the end of the text gets lost after a change that comes too early depends on time
             def blockFormat(self):
-                return app.QTextBlockFormat()
+                return QTextBlockFormat()
 
             def mergeBlockFormat(self, look):
                 missing.append(page.document().lastBlock().layout().lineCount() == 0)
 
         reader.load()
-        page.credits = [(Credit(), 10, app.QTextLength(app.QTextLength.Type.PercentageLength, 100))]
+        page.credits = [(Credit(), 10, QTextLength(QTextLength.Type.PercentageLength, 100))]
         page.fit()
         reader.close()
         self.assertEqual(missing, [False])
@@ -1618,8 +1626,8 @@ class Windows(Base):
         reader.show()
         reader.follow(QUrl("#n1"))
         self.assertTrue(reader.note.isVisible())
-        self.assertIn("První kurzíva", reader.note.findChild(app.QTextBrowser).toPlainText())
-        QTest.keyClick(reader.note.findChild(app.QTextBrowser), Qt.Key.Key_Escape)
+        self.assertIn("První kurzíva", reader.note.findChild(QTextBrowser).toPlainText())
+        QTest.keyClick(reader.note.findChild(QTextBrowser), Qt.Key.Key_Escape)
         self.assertFalse(reader.note.isVisible())
         self.assertTrue(reader.isVisible())
         spot = next(QPoint(x, y) for y in range(0, 300, 4) for x in range(0, reader.page.viewport().width(), 3)
@@ -1628,7 +1636,7 @@ class Windows(Base):
         above = reader.note.y() - reader.page.viewport().mapToGlobal(spot).y()
         self.assertTrue(0 < above < 40, above)  # right under the number
         with mock.patch.object(reader, "go") as go:
-            reader.note.findChild(app.QPushButton).click()
+            reader.note.findChild(QPushButton).click()
         go.assert_called_once_with(0, "n1")
         reader.close()
 
@@ -1704,7 +1712,7 @@ class Windows(Base):
         for key, shown, count in ((Qt.Key.Key_F3, (2, "ro\xadbot"), "2 z 3"), (Qt.Key.Key_F3, (2, "Robot"), "3 z 3"), (Qt.Key.Key_F3, (0, "robot"), "1 z 3")):
             QTest.keyClick(reader.page, key)
             self.assertEqual((current(), reader.count.text()), (shown, count))
-        reader.found.anchorClicked.emit(app.QUrl("2-1"))
+        reader.found.anchorClicked.emit(QUrl("2-1"))
         self.assertEqual(current(), (2, "Robot"))
         reader.zoom(1)  # the text is laid out again
         self.assertEqual(current(), (2, "Robot"))
@@ -1731,7 +1739,7 @@ class Windows(Base):
                     QPointF(9, 9), QPointF(9, 9), QPoint(), QPoint(0, step), Qt.MouseButton.NoButton,
                     Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
             return reader.page.index
-        with mock.patch.object(app.time, "monotonic", return_value=100.0) as now:
+        with mock.patch.object(time, "monotonic", return_value=100.0) as now:
             self.assertEqual(wheel(-120, -120, -120), 3)  # a mouse: one page a notch
             self.assertEqual(wheel(120), 2)
             now.return_value = 101.0
@@ -1773,16 +1781,16 @@ class Windows(Base):
         reader.sought.setText("slovo")
         reader.seek()
         reader.start = 38, 0  # the end of the book first, then its beginning
-        with mock.patch.object(app.time, "monotonic", return_value=reader.shown), mock.patch.object(
+        with mock.patch.object(time, "monotonic", return_value=reader.shown), mock.patch.object(
                 reader, "list_hits", wraps=reader.list_hits) as drawn:
             reader.seek_on()
             reader.list_hits()
-            link = app.re.search(r'href="([^"]+)"', reader.found.toHtml())[1]
+            link = re.search(r'href="([^"]+)"', reader.found.toHtml())[1]
             drawn.reset_mock()
             reader.seek_on()
             reader.seek_on()  # goes in front of what is shown
             drawn.assert_not_called()  # drawing after every section would make the search slow
-        reader.found.anchorClicked.emit(app.QUrl(link))
+        reader.found.anchorClicked.emit(QUrl(link))
         self.assertEqual((reader.hits[0][0], reader.hits[reader.hit][:2], reader.page.chapter), (0, (38, 0), 38))
 
     def test_slider_waits_for_the_mouse(self):
@@ -1832,7 +1840,7 @@ class Windows(Base):
             for index in range(len(page.pages)):  # a saved place opens the page where it was saved
                 page.show_page(index)
                 page.scroll_to(page.mark)
-                self.assertEqual(page.index, index, (chapter, page.pages, page.mark, page.cursorRect(app.QTextCursor(page.document()))))
+                self.assertEqual(page.index, index, (chapter, page.pages, page.mark, page.cursorRect(QTextCursor(page.document()))))
                 end = page.pages[index][1]  # nothing of the next page looks out at the bottom
                 if chapter != 2 or index == len(page.pages) - 1:  # but for the table longer than a page
                     self.assertFalse([block.text() for block, top, bottom in lines() if top < end - 5 and bottom > end + 5])
@@ -1862,7 +1870,7 @@ class Windows(Base):
         page.later.timeout.emit()
         reader.zoom(2)
         page.scroll_to(mark)
-        shown, (top, bottom) = app.QTextCursor(page.document()), page.pages[page.index]
+        shown, (top, bottom) = QTextCursor(page.document()), page.pages[page.index]
         shown.setPosition(mark)
         self.assertTrue(0 <= page.cursorRect(shown).center().y() <= bottom - top)
         reader.ways[False].click()
@@ -2133,7 +2141,7 @@ class Windows(Base):
         make_epub(self.lib / "a.epub")
         window = self.window()
         detail = app.Detail(window, window.books[0])
-        yes = app.QMessageBox.StandardButton.Yes
+        yes = QMessageBox.StandardButton.Yes
         with mock.patch.object(app, "on_network", lambda p: network), mock.patch.object(app, "message", return_value=yes) as asked, \
                 mock.patch.object(app, "move_to_trash", lambda p: trash):
             detail.delete(detail.book["files"])
@@ -2183,7 +2191,7 @@ class Windows(Base):
         self.addCleanup(lambda: app.apply_theme("light"))
         (self.data / "themes").mkdir()
         (self.data / "themes" / "Moje dark.qss").write_text("QWidget { color: #abcdef; }")
-        for name, expected in (("dark", app.DARK), ("light", app.LIGHT), ("Moje dark.qss", app.DARK), ("light", app.LIGHT)):
+        for name, expected in (("dark", theme.DARK), ("light", theme.LIGHT), ("Moje dark.qss", theme.DARK), ("light", theme.LIGHT)):
             app.apply_theme(name, self.data)
             self.assertEqual(app.colors, expected, name)
         app.apply_theme("Moje dark.qss", self.data)
@@ -2196,7 +2204,7 @@ class Windows(Base):
                 parts = [p / 12.92 if p <= 0.04045 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
                 light.append(0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2] + 0.05)
             return max(light) / min(light)
-        for c in (app.LIGHT, app.DARK, app.SEPIA, app.SAGE):
+        for c in (theme.LIGHT, theme.DARK, theme.SEPIA, theme.SAGE):
             for text, back in (("text", "window"), ("text", "field"), ("text", "selected"), ("text", "hover"), ("text", "card"),
                                ("text", "page"), ("muted", "window"), ("accent", "selected"), ("star", "card"), ("danger", "button"),
                                ("danger", "hover"), ("star", "page"), ("muted", "page"), ("accent", "page")):
@@ -2204,9 +2212,9 @@ class Windows(Base):
             self.assertGreaterEqual(contrast("#ffffff", c["primary"]), 4.5)
 
     def test_reader_drops_book_colours_only(self):
-        self.assertEqual(app.without_colors('<p style="color:#000; margin:1px">color: red <font color="black">x</font></p>'),
+        self.assertEqual(without_colors('<p style="color:#000; margin:1px">color: red <font color="black">x</font></p>'),
                          '<p style=" margin:1px">color: red <font >x</font></p>')
-        self.assertEqual(app.without_colors('<td style="border-color: black; border-left-color:#000; color: black; margin:1px">x</td>'),
+        self.assertEqual(without_colors('<td style="border-color: black; border-left-color:#000; color: black; margin:1px">x</td>'),
                          '<td style="   margin:1px">x</td>')
 
     def test_reader_leave_stops_timers_and_removes_event_filter(self):
@@ -2229,13 +2237,13 @@ class Windows(Base):
         self.addCleanup(lambda: reader.done(0))
         self.assertNotIn("font-family:", reader.page.styleSheet())
         reader.show_note(0, "n1", "<p>Poznámka</p>")
-        note_browser = next(w for w in reader.findChildren(app.QTextBrowser) if w.accessibleName() == "Text poznámky")
+        note_browser = next(w for w in reader.findChildren(QTextBrowser) if w.accessibleName() == "Text poznámky")
         self.assertFalse(note_browser.openLinks())
         note_browser.window().close()
         qt.processEvents()
-        with mock.patch.object(reader.page, "font", return_value=app.QFont("Evil'; color: red; /*")):
+        with mock.patch.object(reader.page, "font", return_value=QFont("Evil'; color: red; /*")):
             reader.show_note(0, "n1", "<p>Poznámka</p>")
-        note_browser = next(w for w in reader.findChildren(app.QTextBrowser) if w.accessibleName() == "Text poznámky")
+        note_browser = next(w for w in reader.findChildren(QTextBrowser) if w.accessibleName() == "Text poznámky")
         self.assertNotIn("font-family:", note_browser.styleSheet())
         note_browser.window().close()
 
