@@ -95,7 +95,7 @@ Po kroku 3 bude dobré čtečku pár dní používat a teprve pak rozhodnout o z
 
 ## Co vynechat
 
-- **Pevné rozvržení, MathML, psaní zprava, zvuk a skripty:** v knihovně je nemá žádná kniha, jen v jedné jsou video a skript. Kdyby taková kniha přibyla, čtečka na to má upozornit a nabídnout otevření v jiném programu.
+- **Pevné rozvržení, MathML, psaní zprava, zvuk a skripty:** v knihovně je nemá žádná kniha, jen v jedné jsou video a skript. Kdyby taková kniha přibyla, čtečka na to má upozornit a nabídnout otevření v jiném programu. U pevného rozvržení, MathML a psaní zprava to od 26. 12. 2026 dělá, před otevřením knihy se zeptá.
 - **Dělení slov:** Qt ho neumí a chtělo by to další balíček se slovníky. Měkká rozdělovací znaménka v knize fungují.
 - **Vdovy, sirotci a zlomy stran:** mají smysl až se stránkovaným zobrazením.
 - **Selektory jako `:first-child` a `::first-letter`:** Qt je nezná a používá je málo knih.

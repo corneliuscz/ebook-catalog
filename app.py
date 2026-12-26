@@ -426,6 +426,43 @@ def message(parent, title, text, buttons=QMessageBox.StandardButton.Ok, icon=QMe
     return run(box)
 
 
+UNSUPPORTED = {  # what catalog.open_book().unsupported() found
+    "fixed": QT_TR_NOOP("Kniha má pevné rozvržení stránek. Čtečka ukáže jen text a obrázky pod sebou."),
+    "math": QT_TR_NOOP("V knize jsou vzorce, které čtečka neumí. Třeba zlomek ½ se ukáže jako 12."),
+    "right": QT_TR_NOOP("Kniha se čte zprava doleva. Stránky a šipky tu ale jdou zleva doprava.")}
+
+
+def ask_where(parent, title, found):
+    """Where to open a book the reader cannot show properly: "here", "elsewhere", or None for not at all."""
+    dialog, sign, chosen = QDialog(parent), QLabel(), []
+    dialog.setWindowTitle(title)
+    dialog.setFixedWidth(480)
+    sign.setPixmap(dialog.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning).pixmap(32))
+    heading = label(tr("Čtečka knihu neukáže správně"))
+    heading.setObjectName("group")
+    dialog.setAccessibleDescription("\n".join([heading.text(), *(tr(UNSUPPORTED[name]) for name in found)]))
+    text = QVBoxLayout()
+    text.setSpacing(10)
+    for widget in (heading, *(label(tr(UNSUPPORTED[name])) for name in found)):
+        text.addWidget(widget)
+    buttons = QHBoxLayout()
+    buttons.setSpacing(8)
+    for name, answer in ((tr("Otevřít v jiném programu"), "elsewhere"), (tr("Číst tady"), "here"), (tr("Zrušit"), None)):
+        button = QPushButton(name, objectName="primary" if answer == "elsewhere" else "", default=answer == "elsewhere")
+        button.clicked.connect(lambda _=False, answer=answer: (chosen.append(answer), dialog.accept()))
+        buttons.addWidget(button)
+    buttons.addStretch()
+    text.addSpacing(24 - text.spacing())  # as above the buttons of the settings
+    text.addLayout(buttons)
+    layout = QHBoxLayout(dialog)
+    layout.setContentsMargins(EDGE, EDGE, EDGE, EDGE)
+    layout.setSpacing(16)
+    layout.addWidget(sign, 0, Qt.AlignmentFlag.AlignTop)
+    layout.addLayout(text, 1)
+    run(dialog)
+    return chosen[0] if chosen else None
+
+
 # ── Book list ─────────────────────────────────────────────────────────────
 
 class Books(QAbstractTableModel):
@@ -3544,9 +3581,17 @@ class Window(QMainWindow):
             message(parent, tr("Soubor chybí"), path, icon=QMessageBox.Icon.Warning)
             return
         if file["format"] in catalog.IN_APP:
+            reader = None
             try:
-                reader = Reader(None, book["title"], catalog.open_book(path, file["format"]), self.catalog,
-                                file["id"], self.catalog.places(book["id"]).get(file["id"]), book)
+                content = catalog.open_book(path, file["format"])
+                where = "here" if replaced else self.where_to_open(book, file, content, parent)
+                if where == "here":
+                    reader = Reader(None, book["title"], content, self.catalog,
+                                    file["id"], self.catalog.places(book["id"]).get(file["id"]), book)
+                else:
+                    content.close()
+                    if not where:
+                        return
             except catalog.Protected:
                 message(parent, tr("Chráněná kniha"), tr("Kniha je chráněná proti kopírování (DRM). Otevřete ji v aplikaci, kde jste ji koupili."))
                 return
@@ -3555,7 +3600,7 @@ class Window(QMainWindow):
                 if message(parent, tr("Knihu nelze zobrazit"), explain(error) + "\n\n" + tr("Otevřít ji ve výchozím programu?"),
                            yes | QMessageBox.StandardButton.No, QMessageBox.Icon.Warning) != yes:
                     return
-            else:
+            if reader:
                 if book["status"] == "unread":
                     self.catalog.update(book["id"], status="reading")
                 self.readers.add(reader)
@@ -3567,6 +3612,18 @@ class Window(QMainWindow):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
             message(parent, tr("Nelze otevřít"), tr("Windows nemá program pro soubory {}.").format(file["format"].upper()),
                     icon=QMessageBox.Icon.Warning)
+
+    def where_to_open(self, book, file, content, parent):
+        """Ask about a book the reader cannot show properly, until the user chooses to read it here."""
+        known, this = self.catalog.get("read_here", []), [file["id"], file["size"]]  # a replaced file is asked about again
+        try:
+            found = content.unsupported() if this not in known else []
+        except Exception:  # odd details in the file must not keep a readable book closed
+            found = []
+        where = ask_where(parent, book["title"], found) if found else "here"
+        if found and where == "here":
+            self.catalog.set("read_here", [*known, this])
+        return where
 
     def show_changes(self):
         if QApplication.activeModalWidget():

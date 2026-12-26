@@ -542,6 +542,30 @@ Ctrl++, Ctrl+−, Ctrl+0	Text size</translation>
         <translation>Library</translation>
     </message>
     <message>
+        <source>Kniha má pevné rozvržení stránek. Čtečka ukáže jen text a obrázky pod sebou.</source>
+        <translation>This book has a fixed page layout. The reader shows only its text and pictures, one below another.</translation>
+    </message>
+    <message>
+        <source>V knize jsou vzorce, které čtečka neumí. Třeba zlomek ½ se ukáže jako 12.</source>
+        <translation>This book has formulas the reader cannot show. A fraction such as ½ appears as 12.</translation>
+    </message>
+    <message>
+        <source>Kniha se čte zprava doleva. Stránky a šipky tu ale jdou zleva doprava.</source>
+        <translation>This book reads from right to left, but pages and arrows here go from left to right.</translation>
+    </message>
+    <message>
+        <source>Čtečka knihu neukáže správně</source>
+        <translation>The reader cannot show this book properly</translation>
+    </message>
+    <message>
+        <source>Otevřít v jiném programu</source>
+        <translation>Open in another program</translation>
+    </message>
+    <message>
+        <source>Číst tady</source>
+        <translation>Read here</translation>
+    </message>
+    <message>
         <source>Složka s knihami</source>
         <translation>Book folder</translation>
     </message>
