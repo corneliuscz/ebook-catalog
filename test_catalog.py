@@ -2124,7 +2124,9 @@ class Windows(Base):
                 box = QApplication.activeModalWidget()
                 asked.append((box.windowTitle(), box.text()))
                 left = [w.mapTo(box, QPoint(0, 0)).x() for w in (box.findChild(QLabel, "qt_msgbox_label"), *box.buttons())]
-                asked[-1] += (left[0] == min(left[1:]),)  # the buttons begin where the text does
+                text = box.findChild(QLabel, "qt_msgbox_label").geometry()
+                above = min(w.mapTo(box, QPoint(0, 0)).y() for w in box.buttons()) - text.bottom() - 1
+                asked[-1] += ((left[0] == min(left[1:]), above),)  # the buttons begin where the text does
                 next(b for b in box.buttons() if b.text().replace("&", "") == name or name is None and box.standardButton(b)).click()
             QTimer.singleShot(0, click)
 
@@ -2136,7 +2138,7 @@ class Windows(Base):
             window.open_file(book, file, window)
             self.assertEqual((len(asked), opened.call_count, window.readers, status()), (1, 0, set(), "unread"))
             self.assertIn("vzorce", asked[0][1])
-            self.assertTrue(asked[0][2])
+            self.assertEqual(asked[0][2], (True, 24))
             choose("Otevřít v jiném programu")
             window.open_file(book, file, window)
             self.assertEqual((len(asked), opened.call_count, window.readers, status()), (2, 1, set(), "unread"))

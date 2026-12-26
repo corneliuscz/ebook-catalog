@@ -443,6 +443,7 @@ def ask_where(parent, found):
     grid, buttons, text = box.layout(), box.findChild(QDialogButtonBox), box.findChild(QLabel, "qt_msgbox_label")
     row, column, _, columns = grid.getItemPosition(grid.indexOf(text))
     grid.addWidget(buttons, row + 1, column, 1, columns, Qt.AlignmentFlag.AlignLeft)  # under the text, not under the icon
+    grid.setVerticalSpacing(24)  # as above the buttons of the settings
     run(box)
     return {elsewhere: "elsewhere", here: "here"}.get(box.clickedButton())
 
