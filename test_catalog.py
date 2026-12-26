@@ -2121,13 +2121,16 @@ class Windows(Base):
 
         def choose(name):
             def click():
-                box = QApplication.activeModalWidget()
-                asked.append((box.windowTitle(), box.text()))
-                left = [w.mapTo(box, QPoint(0, 0)).x() for w in (box.findChild(QLabel, "qt_msgbox_label"), *box.buttons())]
-                text = box.findChild(QLabel, "qt_msgbox_label").geometry()
-                above = min(w.mapTo(box, QPoint(0, 0)).y() for w in box.buttons()) - text.bottom() - 1
-                asked[-1] += ((left[0] == min(left[1:]), above),)  # the buttons begin where the text does
-                next(b for b in box.buttons() if b.text().replace("&", "") == name or name is None and box.standardButton(b)).click()
+                dialog = QApplication.activeModalWidget()
+                sign, heading, *reasons = dialog.findChildren(QLabel)
+                buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+                first = buttons["Otevřít v jiném programu"]
+                asked.append((dialog.windowTitle(), heading.text(), [r.text() for r in reasons]))
+                self.assertEqual((sign.x(), sign.y(), heading.y()), (app.EDGE,) * 3)
+                self.assertEqual({heading.x(), first.x()}, {r.x() for r in reasons})  # one left edge
+                self.assertEqual(first.y() - reasons[-1].geometry().bottom() - 1, 24)
+                self.assertTrue(first.isDefault())
+                buttons[name].click() if name else QTest.keyClick(dialog, Qt.Key.Key_Escape)
             QTimer.singleShot(0, click)
 
         def status():
@@ -2137,8 +2140,10 @@ class Windows(Base):
             choose(None)
             window.open_file(book, file, window)
             self.assertEqual((len(asked), opened.call_count, window.readers, status()), (1, 0, set(), "unread"))
-            self.assertIn("vzorce", asked[0][1])
-            self.assertEqual(asked[0][2], (True, 24))
+            self.assertEqual(asked[0], ("Kniha", "Čtečka knihu neukáže správně", [app.UNSUPPORTED["math"]]))
+            choose("Zrušit")
+            window.open_file(book, file, window)
+            self.assertEqual((asked.pop(), opened.call_count, window.readers), (asked[0], 0, set()))
             choose("Otevřít v jiném programu")
             window.open_file(book, file, window)
             self.assertEqual((len(asked), opened.call_count, window.readers, status()), (2, 1, set(), "unread"))
