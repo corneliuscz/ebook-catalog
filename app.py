@@ -440,6 +440,9 @@ def ask_where(parent, found):
     elsewhere = box.addButton(tr("Otevřít v jiném programu"), QMessageBox.ButtonRole.AcceptRole)
     here = box.addButton(tr("Číst tady"), QMessageBox.ButtonRole.AcceptRole)
     box.setDefaultButton(elsewhere)
+    grid, buttons, text = box.layout(), box.findChild(QDialogButtonBox), box.findChild(QLabel, "qt_msgbox_label")
+    row, column, _, columns = grid.getItemPosition(grid.indexOf(text))
+    grid.addWidget(buttons, row + 1, column, 1, columns, Qt.AlignmentFlag.AlignLeft)  # under the text, not under the icon
     run(box)
     return {elsewhere: "elsewhere", here: "here"}.get(box.clickedButton())
 
