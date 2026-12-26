@@ -624,6 +624,77 @@ class Translations(Base):
             self.assertEqual(app.tr("Hledat"), text)
 
 
+class Unsupported(Base):
+    """Books the reader cannot show properly are recognized, ordinary ones are left alone."""
+
+    def found(self, metadata="", spine="", parts=("<html><body><p>Text</p></body></html>",), properties=(), extra=(), language="cs"):
+        path = self.lib / "u.epub"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("META-INF/container.xml", '<container><rootfiles><rootfile full-path="b.opf"/></rootfiles></container>')
+            items = "".join(f'<item id="c{i}" href="c{i}.xhtml"/>' for i in range(len(parts)))
+            refs = "".join(f'<itemref idref="c{i}" properties="{properties[i] if properties else ""}"/>' for i in range(len(parts)))
+            z.writestr("b.opf", f'<package xmlns:dc="d"><metadata><dc:language>{language}</dc:language>{metadata}</metadata>'
+                                f"<manifest>{items}</manifest><spine {spine}>{refs}</spine></package>")
+            for i, part in enumerate(parts):
+                if part is not None:
+                    z.writestr(f"c{i}.xhtml", part)
+            for name, data in extra:
+                z.writestr(name, data)
+        book = catalog.open_book(path, "epub")
+        self.addCleanup(book.close)
+        return book.unsupported()
+
+    def test_ordinary_books(self):
+        text = "<html><body><p>Text</p></body></html>"
+        self.assertEqual(self.found(), [])
+        self.assertEqual(self.found('<meta property="rendition:layout">reflowable</meta>', 'page-progression-direction="ltr"'), [])
+        self.assertEqual(self.found(parts=(text,) * 3, properties=("rendition:layout-pre-paginated", "", "")), [])  # the cover
+        self.assertEqual(self.found(parts=(text, '<html><body dir="rtl"><p>x</p></body></html>', text)), [])  # one quoted part
+        self.assertEqual(self.found(parts=("<html><body><!-- <math> --><p>&lt;math> <mathematics/></p></body></html>",)), [])
+        self.assertEqual(self.found(extra=[("META-INF/com.apple.ibooks.display-options.xml", "rozbité")]), [])
+
+    def test_fixed_layout(self):
+        text = "<html><body><p>Text</p></body></html>"
+        fixed = '<meta property="rendition:layout">pre-paginated</meta>'
+        apple = '<display_options><platform name="*"><option name="fixed-layout">true</option></platform></display_options>'
+        self.assertEqual(self.found(fixed), ["fixed"])
+        self.assertEqual(self.found('<meta name="fixed-layout" content="true"/>'), ["fixed"])
+        self.assertEqual(self.found(extra=[("META-INF/com.apple.ibooks.display-options.xml", apple)]), ["fixed"])
+        self.assertEqual(self.found(parts=(text,) * 3, properties=("", *["rendition:layout-pre-paginated"] * 2)), ["fixed"])
+        self.assertEqual(self.found(fixed, parts=(text,) * 3, properties=("", *["rendition:layout-reflowable"] * 2)), [])
+
+    def test_formulas(self):
+        for tag in ('math xmlns="http://www.w3.org/1998/Math/MathML"', "m:math"):
+            formula = f"<html><body><p><{tag}><mn>1</mn></{tag.split()[0]}></p></body></html>"
+            self.assertEqual(self.found(parts=("<html><body>a</body></html>", formula)), ["math"])
+
+    def test_right_to_left(self):
+        self.assertEqual(self.found(spine='page-progression-direction="rtl"'), ["right"])
+        self.assertEqual(self.found('<meta name="primary-writing-mode" content="vertical-rl"/>'), ["right"])
+        self.assertEqual(self.found(parts=("<html dir='rtl'><body>x</body></html>",)), ["right"])
+        self.assertEqual(self.found(language="he-IL"), ["right"])
+        self.assertEqual(self.found(language="ar-Latn"), [])
+        self.assertEqual(self.found(language="ar", spine='page-progression-direction="ltr"'), [])
+
+    def test_several_reasons_and_a_broken_part(self):
+        self.assertEqual(self.found('<meta property="rendition:layout">pre-paginated</meta>', 'page-progression-direction="rtl"',
+                                    ("<html><body><math/></body></html>",)), ["fixed", "math", "right"])
+        with mock.patch.object(catalog.Epub, "text", side_effect=ValueError):
+            self.assertEqual(self.found(), [])
+
+    def test_mobi(self):
+        path = self.lib / "a.mobi"
+        for text, exth, expected in ((b"<p>Ahoj</p>", {}, []), (b"<p><math>1</math></p>", {}, ["math"]),
+                                     (b"<p>x</p>", {122: [b"true"]}, ["fixed"]), (b"<p>x</p>", {122: [b"false"]}, []),
+                                     (b"<p>x</p>", {525: [b"horizontal-rl"]}, ["right"]), (b"<p>x</p>", {527: [b"rtl"]}, ["right"]),
+                                     (b"<p>x</p>", {524: [b"he"]}, ["right"]), (b"<p>x</p>", {524: [b"cs"]}, [])):
+            make_mobi(path, text=text)
+            book = catalog.open_book(path, "mobi")
+            with mock.patch.object(book, "exth", return_value=exth):
+                self.assertEqual(book.unsupported(), expected, (text, exth))
+            book.close()
+
+
 class Windows(Base):
     def window(self):
         window = app.Window(self.data)
@@ -2041,6 +2112,52 @@ class Windows(Base):
         self.assertEqual(len(window.readers), 1)
         self.assertNotIn(first, window.readers)
         window.close()
+
+    def test_unsupported_book_asks_where_to_open(self):
+        make_epub(self.lib / "a.epub", body="<p><math><mn>1</mn></math></p>")
+        window = self.window()
+        book = window.books[0]
+        file, asked = book["files"][0], []
+
+        def choose(name):
+            def click():
+                box = QApplication.activeModalWidget()
+                asked.append((box.windowTitle(), box.text()))
+                next(b for b in box.buttons() if b.text().replace("&", "") == name or name is None and box.standardButton(b)).click()
+            QTimer.singleShot(0, click)
+
+        def status():
+            return self.cat.books()[0]["status"]
+
+        with mock.patch("app.QDesktopServices.openUrl", return_value=True) as opened:
+            choose(None)
+            window.open_file(book, file, window)
+            self.assertEqual((len(asked), opened.call_count, window.readers, status()), (1, 0, set(), "unread"))
+            self.assertIn("vzorce", asked[0][1])
+            choose("Otevřít v jiném programu")
+            window.open_file(book, file, window)
+            self.assertEqual((len(asked), opened.call_count, window.readers, status()), (2, 1, set(), "unread"))
+            choose("Číst tady")
+            window.open_file(book, file, window)
+            self.assertEqual((len(asked), opened.call_count, len(window.readers), status()), (3, 1, 1, "reading"))
+            next(iter(window.readers)).close()
+            window.open_file(book, file, window)  # chosen already, so it asks no more
+            self.assertEqual((len(asked), len(window.readers)), (3, 1))
+            next(iter(window.readers)).close()
+            choose(None)
+            window.open_file(book, {**file, "size": file["size"] + 1}, window)  # another version of the file
+            self.assertEqual((len(asked), window.readers), (4, set()))
+
+    def test_ordinary_book_opens_without_a_question(self):
+        make_epub(self.lib / "a.epub")
+        window = self.window()
+        with mock.patch("app.ask_where") as ask:
+            with mock.patch.object(catalog.Epub, "unsupported", side_effect=ValueError):  # odd details do not close it
+                window.open_file(window.books[0], window.books[0]["files"][0], window)
+            next(iter(window.readers)).close()
+            window.open_file(window.books[0], window.books[0]["files"][0], window)
+        self.assertFalse(ask.called)
+        self.assertEqual(len(window.readers), 1)
 
     def test_replaced_file_shows_in_the_open_reader(self):
         make_epub(self.lib / "a.epub", body="<p>starý text</p>" * 300)

@@ -28,6 +28,8 @@ The app follows the language of Windows if it can, and uses English otherwise. Y
 | DOCX | no cover | your default program |
 | KFX | file name only | your default program |
 
+The reader cannot properly show books with a fixed page layout, books with formulas (MathML), and books read from right to left. Before it opens such a book, the app says what is wrong and offers **Open in another program**. If you choose **Read here**, it does not ask about that file again unless the file changes.
+
 Copy-protected books (DRM) are listed, but the app cannot open their text. Read them in the app where you bought them.
 
 Several formats of one book in the same folder appear as a single book. Files belong together when they have the same file name, or the same title and author inside. The app opens the format you read last, otherwise EPUB first, then MOBI, then PDF. Use the arrow next to the **Read** button to pick another one.
